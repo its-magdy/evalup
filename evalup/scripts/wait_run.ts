@@ -1,6 +1,4 @@
-// Block until a run directory is finalized, in bounded slices a skill can loop: a 1:1 port of wait_run.py
-// (docs/ts-port-handoff.md, stage 2a). The Python module's docstring is the documentation; each function here names
-// its Python twin.
+// Block until a run directory is finalized, in bounded slices a skill can loop.
 //
 // Timing is Python's: the elapsed time is read from _common.monotonic, which is time.monotonic's own clock
 // (mach_absolute_time on macOS, so a machine asleep does not run the --timeout-s clock down), and each sleep is
@@ -89,13 +87,13 @@ function lastLogEvent(runDir: string): JsonValue {
   return null;
 }
 
-// The runner's script name in a process's command line: the Python's, and the TypeScript's since stage 3.
+// The runner's script name in a process's command line: an older evalup's, and this one's.
 const RUNNER_SCRIPTS = ["run_cases.py", "run_cases.ts"];
 // Started through bin/evalup, the process is `bun ... <plugin>/scripts/evalup.ts run-cases ...`: the dispatcher,
 // then the subcommand in any form it accepts (`run-cases`, `run_cases`, `run-cases.py`; scripts/evalup.ts lookup).
 const DISPATCHER = "evalup.ts";
 
-/** Does the token name the runner as a subcommand of the dispatcher? (no Python twin; stage 5-C) */
+/** Does the token name the runner as a subcommand of the dispatcher? */
 function runnerSubcommand(token: string): boolean {
   let name = token.replaceAll("_", "-");
   if (name.endsWith(".py")) name = name.slice(0, -3);
@@ -138,7 +136,7 @@ export function runnerProcess(runDir: string): string {
     const parts = split(strip(line), null, 1);
     if (parts.length !== 2 || parts[0] === me) continue;
     // Whole tokens, not substrings: a shell whose command line merely MENTIONS run_cases.py and this run id is
-    // not a runner. Stage 3: the runner is run_cases.ts (`bun ... run_cases.ts`) as well as run_cases.py.
+    // not a runner.
     const tokens = split(parts[1] as string).map((t) => rstrip(t, "/"));
     if (!isRunner(tokens)) continue;
     // The runner's own --out names the directory it writes. An absolute one must be this directory (a sibling run

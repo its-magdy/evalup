@@ -1,12 +1,9 @@
-// The run-time judge pass, every deterministic step of it: a 1:1 port of judge_run.py (docs/ts-port-handoff.md,
-// stage 2b-E). The Python module's docstring is the documentation (and its --help text); each function here names
-// its Python twin.
+// The run-time judge pass, every deterministic step of it.
 //
 // THE WALL (docs/judge-run.md SS8): a judged verdict is `unjudged`, `provisional` or `calibrated`, and none of the
 // three reaches a gate, stats.py or an optimize objective. judged.json is a file nothing on the decision path opens.
 //
 // Where the port differs in form, not in result:
-//   - `plan` starts convert_suite.ts through _common.scriptArgv (§6). Every message still names `convert_suite.py`.
 //   - A Python dict or list operation that raises on an off-shape value (`plan["max_calls"]` missing, `.get` on a
 //     string) throws here too (exit 1), through the small helpers below.
 //   - quote_found works in code points, as Python's str.find and len do, so MAX_REDACTED_SPAN counts the same

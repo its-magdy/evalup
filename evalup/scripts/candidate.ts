@@ -1,6 +1,4 @@
-// Make an optimize candidate's edit revertible, and save its decision (#143): a 1:1 port of candidate.py
-// (docs/ts-port-handoff.md, stage 2b-B). The Python module's docstring is the documentation (begin, diff, revert,
-// gate, and the path rules); each function here names its Python twin.
+// Make an optimize candidate's edit revertible, and save its decision (#143).
 //
 // Where the port differs in form, not in result:
 //   - tempfile.mkstemp and str(OSError) are _atomic.ts's.
@@ -50,7 +48,7 @@ export const GATE = "holdout-gate.json";
 const OUTCOME = "outcome.md";
 export const STATS = osPath.join(import.meta.dir, "stats.ts");
 
-// The Python's module docstring, which its --help printed whole (RawDescriptionHelpFormatter).
+// --help prints it whole.
 const DESCRIPTION = [
   "Make an optimize candidate's edit revertible, and save its decision (#143).",
   "",

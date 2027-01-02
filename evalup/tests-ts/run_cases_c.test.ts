@@ -1,6 +1,5 @@
-// scripts/run_cases.ts driven as a real subprocess against a fake app (stage 6, lane 1: tests/test_run_cases.py,
-// ported into run_cases_b/c/d.test.ts and deleted). This file: §7's skip gates and infra taxonomy, required
-// headers, crash rate, the holdout seal, canaries and repeats, function mode's removal, and §8's resume.
+// scripts/run_cases.ts driven as a real subprocess against a fake app. This file: §7's skip gates and infra taxonomy,
+// required headers, crash rate, the holdout seal, canaries and repeats, function mode's removal, and §8's resume.
 import { beforeEach, describe, test } from "bun:test";
 import { closeSync, constants, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";

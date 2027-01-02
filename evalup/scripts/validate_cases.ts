@@ -1,14 +1,12 @@
-// Suite-level linter for eval cases: a 1:1 port of validate_cases.py (docs/ts-port-handoff.md, stage 2b-D). The
-// Python module's docstring is the documentation (input format, what counts as graded, ERROR vs WARN, schema
-// versions, rubric files, business rules and their bindings); each function here names its Python twin.
+// Suite-level linter for eval cases.
 //
 // Where Python and TypeScript differ in a way a reader could trip on:
 //   - Python sets of strings are JavaScript Sets; a set that is printed is sorted first, as the Python sorts it.
 //   - `x in y` on a value whose type the Python does not check is pyIn: a list's items, a dict's keys, a str's
 //     substrings, and a TypeError otherwise, as Python raises (an uncaught exception, exit 1, in both).
 //   - The one user pattern matched here (check_echo_assertions' /regex/ entry) is matched by _pyre under runBounded,
-//     and a pattern _pyre refuses lands where Python's re.error does (§3). A business rule's `self_test` (no Python
-//     twin) matches nothing itself: score_answer.checkReply does.
+//     and a pattern _pyre refuses lands where Python's re.error does. A business rule's `self_test` matches nothing
+//     itself: score_answer.checkReply does.
 import { readFileSync } from "node:fs";
 
 import { AUTH_TYPES } from "./_adapter.ts";
@@ -104,7 +102,7 @@ export const TEST_TYPES = ["MFT", "INV", "DIR"] as const;
 // exclusive with all three -- that exclusivity is what the seal rests on, so it is checked, not assumed.
 export { SPLITS, isSealed };
 
-// expect key -> the capability layer that grades it. `http` is deliberately absent; see the module docstring.
+// expect key -> the capability layer that grades it. `http` is deliberately absent: no matrix key switches it off.
 export const LAYER_OF_EXPECT: PyDict<string> = pyDict<string>({
   route: "routing",
   route_acceptable: "routing",
@@ -465,7 +463,7 @@ export function reservedExpectations(expect: Dict): Set<string> {
   return new Set(keys(RESERVED_EXPECT).filter((key) => assertsSomething(get(expect, key))));
 }
 
-/** unknown_key (#295, no Python twin): a key nothing reads, so the check or setting it meant never applies. */
+/** unknown_key (#295): a key nothing reads, so the check or setting it meant never applies. */
 export function reportUnknownKeys(rep: Reporter, caseId: CaseId, found: readonly UnknownKey[], sealed = false): void {
   for (const f of found) {
     rep.error(
@@ -749,7 +747,7 @@ export function checkResult(rep: Reporter, caseId: CaseId, expect: Dict, sealed 
         "compare the columns the expected rows define",
     );
   }
-  // score_execution's own condition (#310, no Python twin): it refuses anything else, and the run then ends with exit 7.
+  // score_execution's own condition (#310): it refuses anything else, and the run then ends with exit 7.
   const tolerance = result.get("float_tolerance");
   if (result.has("float_tolerance") && !(isNumber(tolerance) && !pyLess(tolerance, 0))) {
     rep.warn(
@@ -787,7 +785,7 @@ function refusedAdvice(where: string, construct: string, inCase = true): string 
 }
 
 /** A number of one or two digits and nothing else. Two is the line on purpose: longer ones (a year, an amount) seldom
- * turn up inside another number by accident, and `--strict` makes this WARN an ERROR. No Python twin. */
+ * turn up inside another number by accident, and `--strict` makes this WARN an ERROR. */
 const SHORT_NUMBER = compile(String.raw`^\d{1,2}\Z`);
 
 /** The short_number_entry WARN (#309), shared by a case's entries and a rule's check: must_not_contain only, since a
@@ -850,7 +848,7 @@ export function checkAnswerEntries(rep: Reporter, caseId: CaseId, expect: Dict, 
           rep.warn(caseId, "regex_flag_suffix",
             flagSuffixAdvice(`expect.answer.${field}[${i}] (${sealed ? withheld(entry) : pyRepr(entry)})`));
         }
-        // No Python twin (stage 5-C): a construct CPython's re compiles and evalup's engine refuses.
+        // A construct CPython's re compiles and evalup's engine refuses.
         const construct = entryRefused(entry);
         if (construct !== null) {
           rep.error(caseId, "unsupported_regex",
@@ -918,7 +916,7 @@ export function checkEchoAssertions(rep: Reporter, caseId: CaseId, case_: Dict, 
       try {
         return runBounded(() => reSearch(p, haystack, IGNORECASE)) !== null;
       } catch (e) {
-        // ReRecursionError too (no Python twin): nesting CPython compiles and the engine refuses is reported as
+        // ReRecursionError too: nesting CPython compiles and the engine refuses is reported as
         // unsupported_regex, not a crash here
         if (e instanceof PyReError || e instanceof RegexTimeout || e instanceof ReRecursionError) return false;
         throw e;
@@ -1830,7 +1828,7 @@ export const ADAPTER_OWN_KEYS = ["schema_version", "adapter_version", "invocatio
 const BATCH_DELAY_MS = 5000;
 
 /** #337: a quiet window a late span can outlast, or one no run can see. Every one is `advise`: a low value is right for
- * an app that sends each span at once. No Python twin. */
+ * an app that sends each span at once. */
 function checkTraceWait(rep: Report, adapter: Dict): void {
   if (!readsTraceStore(adapter)) return;
   const wait = mapping(get(mapping(get(adapter, "traces")), "completeness"));
@@ -2215,7 +2213,7 @@ const NEAR_NEVER_LIVE =
 const looseName = (name: string): string => split(casefold(name).replaceAll("_", " ").replaceAll("-", " ")).join("");
 
 /** #407: the tools a case names that the adapter does not list, each with the never-live tools it is another spelling
- * of (`neverLive`: those tools by looseName). Two tools may differ only this way, so it is a warning and never a skip. No Python twin. */
+ * of (`neverLive`: those tools by looseName). Two tools may differ only this way, so it is a warning and never a skip. */
 function nearNeverLive(case_: Dict, neverLive: Map<string, string[]>, listed: Set<string>): [string, string[]][] {
   if (neverLive.size === 0) return [];
   return sortedStrs(namedTools(case_))
@@ -2877,7 +2875,7 @@ function tryReply(kind: string, entry: string, reply: string): [status: string, 
 }
 
 /** A rule's `self_test` (round 3, F-313): sample replies its `check` is tried on, through score_answer's own matching.
- * Every good reply passes every entry; every bad one fails at least one. No Python twin. */
+ * Every good reply passes every entry; every bad one fails at least one. */
 function checkRuleSelfTest(rep: Report, name: string, rule: Dict): void {
   const check = ruleCheck(rule);
   const entries: { kind: string; at: string; entry: string }[] = [];

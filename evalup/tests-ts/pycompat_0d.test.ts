@@ -1,5 +1,5 @@
-// What stage 0d added to stage 0b's modules for the YAML loader: bytes, date and datetime as PyDict keys, a NaN
-// key equal only to itself, and their Python type names and reprs (all as CPython 3.11 prints them).
+// What the YAML loader needs of the value modules: bytes, date and datetime as PyDict keys, a NaN key equal only to
+// itself, and their Python type names and reprs (all as CPython 3.11 prints them).
 import { describe, expect, test } from "bun:test";
 import { PyDict, pyTypeName, type PyKey } from "../scripts/_pyjson.ts";
 import { PyFloat } from "../scripts/_pynum.ts";

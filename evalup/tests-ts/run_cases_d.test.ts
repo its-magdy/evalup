@@ -1,7 +1,6 @@
-// scripts/run_cases.ts driven as a real subprocess against a fake app (stage 6, lane 1: tests/test_run_cases.py,
-// ported into run_cases_b/c/d.test.ts and deleted). This file: §9(c)'s completeness check against the contract
-// itself, §5's layer table, scorer errors, run-level routing, the execution and trajectory layers, reliability, the
-// baseline comparison, --verify, and the trace waits.
+// scripts/run_cases.ts driven as a real subprocess against a fake app. This file: §9(c)'s completeness check against
+// the contract itself, §5's layer table, scorer errors, run-level routing, the execution and trajectory layers,
+// reliability, the baseline comparison, --verify, and the trace waits.
 //
 // The two tests that matter most are TestCompleteness's pair (the REQUIRED_* tables, asserted against the contract
 // file itself rather than restated) and TestVerify's missing-rollups test (the audit finding, as a check anyone can

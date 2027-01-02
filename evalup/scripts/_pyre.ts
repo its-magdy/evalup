@@ -1,8 +1,8 @@
 // evalup's regex engine: Python `re` for str patterns, in TypeScript, with a wall clock inside the match loop.
 //
-// Why it exists (docs/ts-port-handoff.md §1.1, §3): a native RegExp gives a silent wrong "no match" on a runaway
-// pattern, cannot be interrupted, and differs from Python on `$`, `\Z`, `\w \d \s \b`, captures in loops and
-// unset backreferences. Every user pattern, and every pattern of evalup's own, is compiled and matched here.
+// Why it exists: a native RegExp gives a silent wrong "no match" on a runaway pattern, cannot be interrupted, and
+// differs from Python on `$`, `\Z`, `\w \d \s \b`, captures in loops and unset backreferences. Every user pattern,
+// and every pattern of evalup's own, is compiled and matched here.
 //
 // How it is built. It is a port, not a design: the parser follows CPython 3.11's Lib/re/_parser.py statement for
 // statement (same errors, same positions), the compiler follows Lib/re/_compiler.py (same opcodes, same charset
@@ -20,8 +20,7 @@
 // --- Refused; each throws PyReUnsupportedError, a PyReError (refusedConstruct names it) ---
 //   `\N{NAME}`: needs the Unicode name table. validate_cases rejects a case entry using it and the runner refuses
 //       the plan (docs/python-differences.md). Possessive quantifiers `*+ ++ ?+ {m,n}+` and atomic groups `(?>...)`
-//       are built, as 3.11 has them (stage 5-C; refused before it, and a must_not_contain check using one read
-//       "invalid regex" where Python failed the case).
+//       are built, as 3.11 has them.
 //   Not refused, because CPython already refuses them and the message is CPython's: a global flag not at the
 //       start (3.11's error; 3.9 warned), inline `(?L)`, variable-width lookbehind. `flags=LOCALE` is a
 //       ReValueError, as in Python.
@@ -35,9 +34,9 @@
 //   re.DEBUG is accepted and prints nothing. `pos` and `endpos` arguments are not implemented (no caller).
 //   bytes patterns are not implemented (no caller).
 //
-// --- The clock, and what a porter does with it ---
+// --- The clock ---
 //   A regex call is unbounded by default, as in Python: evalup's own patterns run to the end.
-//   A user pattern is bounded where `_common.run_bounded` bounds it today (score_answer, score_authz's
+//   A user pattern is bounded where `_common.run_bounded` bounds it (score_answer, score_authz's
 //       id_tokens, run_cases' result_pattern, sim_replay's spans, validate_cases' occurs): wrap the same lambda in
 //       `runBounded(fn)`. It is SIGALRM's wall clock around the whole of `fn` (REGEX_TIMEOUT_S), so the time in a
 //       `sub` callable or between `finditer` matches counts, exactly as under the signal. Synchronous only.

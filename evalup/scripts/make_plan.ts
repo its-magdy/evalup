@@ -1,9 +1,4 @@
-// Build run_cases.py's plan.json from convert_suite.py's output, mechanically: a 1:1 port of make_plan.py
-// (docs/ts-port-handoff.md, stage 2a). The Python module's docstring is the documentation; each function here names
-// its Python twin.
-//
-// The summary's `run` command is `<plugin>/bin/evalup run-cases ...` since the cutover (0.4.0); the Python's was
-// `python3 <scripts>/run_cases.py ...`.
+// Build run-cases' plan.json from convert-suite's output, mechanically.
 import { closeMatch } from "./_difflib.ts";
 import { ArgumentParser } from "./_argparse.ts";
 import { SPLITS, mistypedSplit } from "./_keys.ts";

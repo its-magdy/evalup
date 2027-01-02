@@ -1,9 +1,7 @@
-// tests/test_sent_history.py, all of it. The in-process tests came first: of _history (TestRender's two
-// _history.render tests, TestRepeatedIds), on scripts/_history.ts, and TestRender's two run_cases.render_template
-// tests, on scripts/run_cases.ts (stage 3). The HistoryCase classes, which drive the runner as a subprocess against
-// SS7's stub apps on support/http.ts's StubApp, followed in stage 6 (lane 4), same class and test names, same
-// assertions through support/assert.ts. test_exec_mode's app is a Bun script now (exec mode is language-agnostic);
-// test_function_mode went with function mode (0.5.0).
+// In-process: of _history (TestRender's two _history.render tests, TestRepeatedIds), on scripts/_history.ts, and
+// TestRender's two run_cases.render_template tests, on scripts/run_cases.ts. The HistoryCase classes drive the runner
+// as a subprocess against SS7's stub apps on support/http.ts's StubApp. test_exec_mode's app is a Bun script now
+// (exec mode is language-agnostic); test_function_mode went with function mode (0.5.0).
 import { describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -78,7 +76,7 @@ describe("TestRepeatedIds", () => {
   });
 });
 
-// -- through the runner (stage 6, lane 4) -------------------------------------
+// -- through the runner -------------------------------------
 
 const JSON_CT = "application/json";
 type StubReply = readonly [number, string, unknown];

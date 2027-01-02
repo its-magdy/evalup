@@ -1,6 +1,4 @@
-// OTel trace -> evalup trajectory normalizer: a 1:1 port of normalize_trace.py (docs/ts-port-handoff.md, stage 2b).
-// The Python module's docstring is the documentation (and its --help text); each function here names its Python
-// twin.
+// OTel trace -> evalup trajectory normalizer.
 //
 // Where the port differs in form, not in result:
 //   - The input is any JSON an exporter or a converter emitted, and the Python probes it with `in`, `.get`, iteration and `int()`

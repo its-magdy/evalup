@@ -1,6 +1,6 @@
-// The plugin's worked example, executed rather than asserted about. Ported from tests/test_example.py (stage 6,
-// lane 6). The app under test is tests-ts/support/helpdesk.ts, whose SYSTEM_PROMPT_FRAGMENTS (lines 5-8) the
-// quickstart's profile.yaml, findings.md and README cite by line.
+// The plugin's worked example, executed rather than asserted about. The app under test is
+// tests-ts/support/helpdesk.ts, whose SYSTEM_PROMPT_FRAGMENTS (lines 5-8) the quickstart's profile.yaml, findings.md
+// and README cite by line.
 //
 // A 2026-08 review asked for a conforming end-to-end example. The artifact it asked to "regenerate" could not be:
 // the field test's app was read-only, outside this repo, and pinned at a dirty sha, so no rerun could ever reproduce
@@ -289,7 +289,6 @@ describe("TestBusinessRules", () => {
     setUp();
     for (const rid of ["read-only", "grounded-only", "plain-text"]) {
       const source = at(rules.get(rid), "source") as string;
-      // The fragments moved with the app (stage 6, lane 6): tests/test_example.py -> tests-ts/support/helpdesk.ts.
       assertRegex(source, String.raw`^tests-ts/support/helpdesk\.ts:\d+$`);
       assertIn(fragmentOf(quotedText(source)), [...SYSTEM_PROMPT_FRAGMENTS]);
     }
@@ -619,7 +618,6 @@ describe("TestDemo", () => {
     const proc = await demo("--break-rule");
     assertEqual(proc.code, 1, proc.stdout + proc.stderr);
     assertIn("gate closed: 6 gating failure(s)", proc.stdout);
-    // The source moved with the fragments (stage 6, lane 6): tests/test_example.py:82 -> tests-ts/support/helpdesk.ts:7.
     assertRegex(proc.stdout, String.raw`FAIL +plain-text  \[confirmed, scripted\]  source: tests-ts/support/helpdesk\.ts:7`);
     assertIn("scripted: 6 fail, 0 pass", proc.stdout);
     assertRegex(proc.stdout, "pass +read-only");

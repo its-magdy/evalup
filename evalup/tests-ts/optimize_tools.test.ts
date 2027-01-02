@@ -1,5 +1,4 @@
-// optimize's writers (#143): candidate, seal_record, cluster_failures. Ported from tests/test_optimize_tools.py
-// (stage 6, lane 6).
+// optimize's writers (#143): candidate, seal_record, cluster_failures.
 //
 // optimize pre-approves `Bash(evalup *)` and nothing that writes, yet its loop snapshots and reverts the user's
 // prompt files, keeps the seal record and reads a run's clusters.json. A live re-run did all three by hand: git in

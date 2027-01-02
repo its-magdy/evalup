@@ -5,11 +5,11 @@
 // now waits in the foreground and, past the ten-minute cap, loops on this script. These tests pin its four exits:
 // finalized (0), still running (3), the runner is gone (4), and bad input (2) -- and that it never writes.
 //
-// The in-process tests are on scripts/wait_run.ts (and, for the two #153 plan tests, on scripts/run_cases.ts,
-// stage 3). The rest start wait_run as a subprocess (stage 6, lane 1: ported from tests/test_wait_run.py, deleted).
-// A stand-in runner is any long-lived process whose command line looks like one: Python's tests used
-// `python -c "import time; time.sleep(30)" run_cases.py --out X`; here it is `bun -e "setTimeout(...)"` with the
-// same trailing argv, and `fakeRunner` checks that `ps` shows that argv before the test goes on.
+// The in-process tests are on scripts/wait_run.ts (and, for the two #153 plan tests, on scripts/run_cases.ts). The
+// rest start wait_run as a subprocess. A stand-in runner is any long-lived process whose command line looks like one:
+// Python's tests used `python -c "import time; time.sleep(30)" run_cases.py --out X`; here it is `bun -e
+// "setTimeout(...)"` with the same trailing argv, and `fakeRunner` checks that `ps` shows that argv before the test
+// goes on.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -261,7 +261,6 @@ describe("WaitRunTest", () => {
     expect(module.runnerOut("bun x.ts --outdir /a")).toBeNull();
   });
 
-  // --- ported from tests/test_wait_run.py (stage 6, lane 1) ---
   const cleanups = useCleanups();
   /** reap_later: kill, then wait, after the test. */
   const reapLater = (proc: Child): void => {
@@ -418,9 +417,8 @@ describe("WaitRunTest", () => {
   });
 
   test("test_a_runner_started_through_bin_evalup_is_seen", async () => {
-    // Stage 5-C (Sol's finding 3): bin/evalup execs `bun ... scripts/evalup.ts run-cases ...`, so no run_cases.ts
-    // token is in the process table. A real runner started that way, waiting on --not-before (it writes nothing
-    // yet), is alive: exit 3, not 2.
+    // bin/evalup execs `bun ... scripts/evalup.ts run-cases ...`, so no run_cases.ts token is in the process table. A
+    // real runner started that way, waiting on --not-before (it writes nothing yet), is alive: exit 3, not 2.
     const state = join(tmp, "state");
     mkdirSync(state);
     const plan = fxMakePlan(state, "http://127.0.0.1:9", [fxMakeCase("c-0001")]);

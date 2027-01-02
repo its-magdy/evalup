@@ -1,5 +1,4 @@
-// The plugin as Claude Code loads it: manifest, skills, agents. Ported from tests/test_plugin_layout.py (stage 6,
-// lane 6).
+// The plugin as Claude Code loads it: manifest, skills, agents.
 //
 // Every other test here exercises `scripts/`. None of them ever opened a SKILL.md or an agent file the way the
 // harness does, which is how `agents/judge.md` shipped for weeks with its whole frontmatter reflowed into one
@@ -175,8 +174,8 @@ describe("TestPluginLayout", () => {
 
   test("a docs/ page the plugin names exists, and so does the section it cites", async () => {
     // #324 moved design history out of docs/ and trimmed what stayed, while skills, scripts and messages cite the
-    // pages by section ("docs/judge-run.md SS7"). The two names below were deleted long ago and are cited as history.
-    const deleted = new Set(["ts-port-handoff.md", "stage-6-plan.md"]);
+    // pages by section ("docs/judge-run.md SS7"). The name below was deleted long ago: only _cookiejar.ts still cites it.
+    const deleted = new Set(["ts-port-handoff.md"]);
     const files = [...["skills", "agents", "docs", "rubrics"].flatMap((d) => rglobMd(join(ROOT, d))),
       join(ROOT, "README.md"),
       ...readdirSync(join(ROOT, "scripts")).filter((n) => n.endsWith(".ts")).map((n) => join(ROOT, "scripts", n))];

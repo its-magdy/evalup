@@ -1,5 +1,4 @@
-// Argument-correctness scorer for evalup: a 1:1 port of score_args.py (docs/ts-port-handoff.md, stage 2b). The
-// Python module's docstring is the documentation (and its --help text); each function here names its Python twin.
+// Argument-correctness scorer for evalup.
 //
 // Where the port differs in form, not in result:
 //   - check_call's (status, reason) pair and score_tool's (index, rows) pairs are arrays, Python's tuples only

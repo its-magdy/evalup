@@ -1,6 +1,6 @@
-// prelook_fix's tests, ported from the Python suite (stage 6): a recorded fix to a sealed holdout before its first
-// look, and the seal's templates listed by id and hash only (#99). Some call scripts/prelook_fix.ts in-process
-// through main() (and run_cases.sha256_of on what it wrote, and _rubric); the rest start it as a subprocess.
+// prelook_fix's tests: a recorded fix to a sealed holdout before its first look, and the seal's templates listed by
+// id and hash only (#99). Some call scripts/prelook_fix.ts in-process through main() (and run_cases.sha256_of on what
+// it wrote, and _rubric); the rest start it as a subprocess.
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import {

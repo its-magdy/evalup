@@ -1,7 +1,7 @@
-// A stand-in app for invocation.mode: exec (#39), driven by exec.test.ts. Ported from tests/exec_shim.py in stage 6
-// (lane 4): exec mode is language-agnostic, so the stand-in is a Bun script started with the plugin's flags
-// (support/proc.ts's bunArgv). It reads ONE JSON request on stdin and writes ONE JSON object on stdout -- the
-// contract an app's own shim keeps -- unless --misbehave asks for one of the failures the runner must map:
+// A stand-in app for invocation.mode: exec (#39), driven by exec.test.ts. Exec mode is language-agnostic, so the
+// stand-in is a Bun script started with the plugin's flags (support/proc.ts's bunArgv). It reads ONE JSON request on
+// stdin and writes ONE JSON object on stdout -- the contract an app's own shim keeps -- unless --misbehave asks for
+// one of the failures the runner must map:
 //
 //   exit        stderr "boom", exit 3
 //   badjson     prints text that is not JSON

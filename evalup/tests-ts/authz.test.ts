@@ -1,5 +1,3 @@
-// Ported from tests/test_authz.py (stage 6, lane 2).
-//
 // Golden-fixture and boundary tests for score_authz. tests-ts/scorers*.test.ts own the other scorers; this file is
 // score_authz's sole owner. Each scorer is exercised as a real subprocess (argv, files, exit codes), because that
 // is its actual contract with the run skill.

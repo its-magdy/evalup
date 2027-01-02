@@ -1,5 +1,4 @@
-// Tests for build_review_viewer — the static trace/annotation viewer. Ported from tests/test_review_viewer.py
-// (stage 6, lane 6).
+// Tests for build_review_viewer — the static trace/annotation viewer.
 //
 // Weighted toward OUTPUT ESCAPING on purpose. Two XSS bugs were found and fixed in this file during review (a raw
 // verdict interpolated into a class attribute, and a `</script>` in record data terminating the embedded JSON block
@@ -42,8 +41,7 @@ const SCRIPTS = join(ROOT, "scripts");
 // A payload that is live in an HTML body, and its telltale in each context.
 const XSS = "<script>alert(1)</script>";
 
-// The --glob patterns, spelled so that no slash-star sits in this file's source: stage 6's ledger (deleted when the
-// stage closed) read a slash-star as the start of a block comment, even inside a string.
+// The --glob patterns, spelled so that no slash-star sits in this file's source.
 const CASES_GLOB = ["cases", "*", "verdict.json"].join("/");
 const ABS_GLOB = ["", "abs", "*.json"].join("/");
 const IMG = "<img src=x onerror=alert(1)>";

@@ -1,4 +1,4 @@
-// Small helpers lane 6's ports share (stage 6, lane 6). Not a support/ module: lane-local (plan §3.1 rule 3).
+// Small helpers the lane6 fixtures' tests share.
 import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

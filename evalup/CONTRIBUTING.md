@@ -77,12 +77,9 @@ plugin runs starts it, and `tests-ts/root_layout.test.ts` fails on a Python
 file anywhere outside `tests-ts/golden-gen/` (dev-only generators; they sit
 in an install's copy of `tests-ts/` but never run there).
 
-The tests were ported from a Python suite in stage 6 (umbrella #255), with
-the same class and test names. Comments in `tests-ts/` cite its files
-(`tests/test_x.py`) and the stage's plan (`docs/stage-6-plan.md §N`, "plan
-§N"). Both were deleted when the stage closed; read them at the last commits
-that had them: `git show 52550cd:evalup/tests/test_x.py`, `git show
-a47da38:evalup/docs/stage-6-plan.md`.
+The tests were ported from a Python suite (umbrella #255), with the same class
+and test names; read it at the last commit that had it: `git show
+52550cd:evalup/tests/test_x.py`.
 
 ```sh
 uv run --group dev ruff check --config ruff.toml .
@@ -157,11 +154,9 @@ differ from the Python is `docs/python-differences.md`; add to it rather than
 letting a difference in silently.
 
 Each CLI and shared module was ported function for function from the Python,
-whose module docstring is still the long documentation of most CLIs, and its
-comments cite the port's working doc (`docs/ts-port-handoff.md §N`). Both
-were deleted at the cutover; read them at the last commit that had them:
-`git show d1d5f10:evalup/scripts/<name>.py`,
-`git show d1d5f10:evalup/docs/ts-port-handoff.md`.
+whose module docstring is still the long documentation of most CLIs; a comment
+that is only a name (`/** cmd_begin(a) */`) is the Python function's. Read it at
+the last commit that had it: `git show d1d5f10:evalup/scripts/<name>.py`.
 
 ### How a script is started
 

@@ -1,5 +1,4 @@
-// Routing scorer for evalup: a 1:1 port of score_routing.py (docs/ts-port-handoff.md, stage 2b). The Python module's
-// docstring is the documentation (and its --help text); each function here names its Python twin.
+// Routing scorer for evalup.
 //
 // Where the port differs in form, not in result:
 //   - A route label is any hashable JSON value, as in Python (a str in practice): the confusion matrix and the

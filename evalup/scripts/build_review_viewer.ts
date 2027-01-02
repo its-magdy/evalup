@@ -1,6 +1,4 @@
-// Generate a self-contained static HTML trace/annotation viewer. The loading is a 1:1 port of build_review_viewer.py
-// (docs/ts-port-handoff.md, stage 2b-E), and a function that names a Python twin follows it; what the page shows and
-// saves has moved on since (#314, #315).
+// Generate a self-contained static HTML trace/annotation viewer.
 //
 // Where the port differs in form, not in result:
 //   - pathlib is written out below (TypeScript only): the parts of PurePosixPath the script reads (str, name,

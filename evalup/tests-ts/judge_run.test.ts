@@ -1,4 +1,4 @@
-// tests/test_judge_run.py, ported (stage 6): the run-time judge pass, scripts/judge_run.ts (docs/judge-run.md SS16).
+// the run-time judge pass, scripts/judge_run.ts (docs/judge-run.md SS16).
 //
 // Most tests build a small run directory by hand -- the files the runner writes, with only the fields the pass
 // reads -- so each one states the case it is about (fixtures/lane5-judge.ts, JudgeRunTest). The wall (SS16 test 2)

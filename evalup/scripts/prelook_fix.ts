@@ -1,12 +1,8 @@
-// Apply a recorded pre-look fix to a sealed holdout, and list the seal (#99): a 1:1 port of prelook_fix.py
-// (docs/ts-port-handoff.md, stage 4-D). The Python module's docstring is the documentation; each function here
-// names its Python twin.
+// Apply a recorded pre-look fix to a sealed holdout, and list the seal (#99).
 //
 // Where the port differs in form, not in result:
-//   - convert_suite.ts is started through _common.scriptArgv (§6), at both of Python's sites. Every message still
-//     names `convert_suite.py`.
 //   - A Python dict or list operation that raises on an off-shape value (`.get` on a list, `x["k"]` missing, an
-//     unhashable set member) throws the same exception here (exit 1, §4.11), through the small helpers below.
+//     unhashable set member) throws the same exception here (exit 1), through the small helpers below.
 //   - `exc.strerror` is the C library's wording, read from _common.osErrorStr.
 import {
   closeSync,

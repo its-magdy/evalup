@@ -1,6 +1,6 @@
-// The conversation fixtures (stage 6, lane 4), ported from tests/_fx_multi_turn.py: conversation_case,
-// with_conversation, LicenceApp, licence_case, TRACE/OTHER and ConversationCase (`conversationFixture`). Used by
-// multi_turn.test.ts, exec.test.ts and sent_history.test.ts. Dicts are PyDicts in the Python literals' order.
+// The conversation fixtures: conversation_case, with_conversation, LicenceApp, licence_case, TRACE/OTHER and
+// ConversationCase (`conversationFixture`). Used by multi_turn.test.ts, exec.test.ts and sent_history.test.ts. Dicts
+// are PyDicts in the Python literals' order.
 import { join } from "node:path";
 import { type JsonValue, type PyDict, get } from "../../scripts/_pyjson.ts";
 import { assertEqual } from "../support/assert.ts";

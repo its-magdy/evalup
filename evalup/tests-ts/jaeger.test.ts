@@ -1,10 +1,9 @@
 // traces.source: jaeger (#39) -- the runner reads each case's trace from a Jaeger query service, by the trace id
 // the app's response declared.
 //
-// TestJaegerParse is in-process, on scripts/_jaeger.ts. The other classes drive the runner as a real subprocess
-// (stage 6, lane 1: ported from tests/test_jaeger.py, deleted): a stub Jaeger serves api_v3's
-// `GET /api/v3/traces/<id>` from what the stub app "exported", and only after a delay, as a real exporter ->
-// collector -> Jaeger path does.
+// TestJaegerParse is in-process, on scripts/_jaeger.ts. The other classes drive the runner as a real subprocess: a
+// stub Jaeger serves api_v3's `GET /api/v3/traces/<id>` from what the stub app "exported", and only after a delay, as
+// a real exporter -> collector -> Jaeger path does.
 import { beforeEach, describe, expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -418,8 +417,8 @@ describe("TestJaegerPreflight", () => {
   });
 
   test("test_an_unreachable_query_service_exits_3_and_says_so", async () => {
-    // A closed port can be bound again by another test under --parallel (plan §5, R5): a port that answered is
-    // tried again with a fresh one, at most three times; the assertions are on the last try.
+    // A closed port can be bound again by another test under --parallel: a port that answered is tried again with a
+    // fresh one, at most three times; the assertions are on the last try.
     let rc = 0;
     let payload: JsonValue = null;
     for (let attempt = 0; attempt < 3; attempt++) {

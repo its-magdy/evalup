@@ -1,5 +1,4 @@
-// `invocation.mode: exec` -- one process per app call: a 1:1 port of _exec.py (docs/ts-port-handoff.md, stage 3).
-// The Python module's docstring is the documentation; each function here names its Python twin.
+// `invocation.mode: exec` -- one process per app call.
 //
 // Where the port differs in form, not in result:
 //   - run() is async (Bun has no blocking pipe I/O): it returns a Promise of the same result, or rejects with the

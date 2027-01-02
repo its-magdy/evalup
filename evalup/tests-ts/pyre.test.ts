@@ -126,7 +126,7 @@ describe("the step clock", () => {
     };
     const text = `${"x".repeat(100)}1`.repeat(5);
     // Spins of 600 ms under a 1 s deadline: two matches fit and a third does not. At 60 ms under 0.1 s a loaded
-    // machine's 40 ms of delay made it one (stage 6, lane 5's verify); the margin is now 400 ms.
+    // machine's 40 ms of delay made it one; the margin is now 400 ms.
     let seen = 0;
     expect(() =>
       re.runBounded(() => {
@@ -157,9 +157,8 @@ describe("the step clock", () => {
   });
 
   test("a pattern that finishes is not disturbed by the clock", () => {
-    // A megabyte scan that finishes, under a bound it never nears: the clock's checks must not change the answer.
-    // Not QUICK: the scan alone outran 0.25 s on a loaded machine (stage 6, three lanes' full runs), which tested
-    // the machine, not the clock.
+    // A megabyte scan that finishes, under a bound it never nears: the clock's checks must not change the answer. Not
+    // QUICK: the scan alone outran 0.25 s on a loaded machine, which tested the machine, not the clock.
     const text = `${"word ".repeat(200000)}end`;
     expect(re.runBounded(() => re.compile("\\bend\\b").findall(text), 10)).toEqual(["end"]);
   });

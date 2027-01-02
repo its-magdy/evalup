@@ -5,7 +5,7 @@
 // `evalup run-cases ...`, and one allow rule, `Bash(evalup *)`, covers every CLI.
 //
 // Each subcommand is one script in this directory, named with `-` for `_` (`run-cases` is run_cases.ts; `run_cases`
-// and `run_cases.py` are accepted too, as before the TypeScript port). Everything after the subcommand goes to the
+// and `run_cases.py` are accepted too). Everything after the subcommand goes to the
 // script untouched: same arguments, stdin, stdout, stderr and exit code. Nothing here parses a script's arguments.
 // The CLI runs as if started directly: process.argv is the script's (its usage line says `usage: evalup stats`, the
 // command typed, through DISPATCHED_PROG; started directly it says `usage: stats.ts`), and its entry block (`if (isMain(import.meta))`, _common.ts) runs and exits, as Python's exec of the script did.

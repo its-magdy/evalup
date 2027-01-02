@@ -1,4 +1,4 @@
-// What an app sent, made safe to record before anything reads it (#306). No Python twin.
+// What an app sent, made safe to record before anything reads it (#306).
 //
 // evalup writes every reply to disk as UTF-8 JSON and reads it back. Three things a reply can hold break that, and
 // each used to end the run, and every --resume of it, on that case:

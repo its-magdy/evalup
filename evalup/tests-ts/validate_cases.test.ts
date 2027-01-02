@@ -1,10 +1,10 @@
-// validate_cases' in-process tests, ported from the Python suite: TestConversationCases (of _common, on
-// scripts/_common.ts, its lint half run through validate_cases.ts's main in-process) and
-// TestExpectMapsToTheLayerTheRunnerScores (of validate_cases.ts and _common.ts). The tests that run the script as a
-// subprocess are in validate_cases_b.test.ts and validate_cases_c.test.ts (stage 6).
+// validate_cases' in-process tests: TestConversationCases (of _common, on scripts/_common.ts, its lint half run
+// through validate_cases.ts's main in-process) and TestExpectMapsToTheLayerTheRunnerScores (of validate_cases.ts and
+// _common.ts). The tests that run the script as a subprocess are in validate_cases_b.test.ts and
+// validate_cases_c.test.ts.
 //
 // test_the_map_agrees_with_run_cases_applicable_layers also calls run_cases.applicable_layers: its run_cases half
-// (each expect key's layer is applicable for a case carrying only that key) joined it in stage 3.
+// (each expect key's layer is applicable for a case carrying only that key) is here.
 import { describe, expect, test } from "bun:test";
 
 import { MATRIX_KEY_OF_LAYER, conversationTurns, overlayExpect } from "../scripts/_common.ts";

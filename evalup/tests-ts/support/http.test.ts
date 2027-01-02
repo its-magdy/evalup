@@ -1,5 +1,4 @@
-// support/http.ts: the core's own behaviour. Byte parity with the Python fakes was support/parity.test.ts, deleted
-// with them when stage 6 closed.
+// support/http.ts: the core's own behaviour.
 import { describe, expect, test } from "bun:test";
 import net from "node:net";
 import { PyDict, dumps } from "../../scripts/_pyjson.ts";

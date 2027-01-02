@@ -1,6 +1,6 @@
-// run_history's tests, ported from the Python suite (stage 6). The longitudinal view (REVIEW SS4.9). The statistics
-// are called in-process (TestExactNull, and the in-process halves of TestSeries and TestMetrics); everything else
-// drives the script as a real subprocess, because argv + stdout JSON + exit code is its contract.
+// run_history's tests. The longitudinal view (REVIEW SS4.9). The statistics are called in-process (TestExactNull, and
+// the in-process halves of TestSeries and TestMetrics); everything else drives the script as a real subprocess,
+// because argv + stdout JSON + exit code is its contract.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

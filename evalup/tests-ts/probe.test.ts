@@ -1,5 +1,5 @@
-// tests/test_probe.py, ported (stage 6): run_cases --probe (#49), discover's live check, one request through the
-// adapter with no shell command expanding a secret.
+// run_cases --probe (#49), discover's live check, one request through the adapter with no shell command expanding a
+// secret.
 //
 // Headless, Claude Code denies a `curl -H "Cookie: $APP_TEST_COOKIE"` whatever the allow rules say, so no app needing
 // auth got past discover. The probe is the runner reading cookie_env/token_env itself, sending one request through

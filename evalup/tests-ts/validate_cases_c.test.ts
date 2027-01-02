@@ -1,7 +1,7 @@
-// validate_cases' finding-by-finding tests, ported from the Python suite (stage 6), part 2: the exit contract,
-// --capabilities, --manifest, label fixes, authz record ids, echo assertions, the adapter cross-check, canary and
-// holdout splits, matrix keys, filter provenance, schema_version and traceability. Part 1 is
-// validate_cases_b.test.ts; the fixtures are tests-ts/fixtures/lane3-validate.ts.
+// validate_cases' finding-by-finding tests, part 2: the exit contract, --capabilities, --manifest, label fixes, authz
+// record ids, echo assertions, the adapter cross-check, canary and holdout splits, matrix keys, filter provenance,
+// schema_version and traceability. Part 1 is validate_cases_b.test.ts; the fixtures are
+// tests-ts/fixtures/lane3-validate.ts.
 import { describe, test } from "bun:test";
 import { join } from "node:path";
 

@@ -1,6 +1,4 @@
-// Statistical gate for evalup comparisons: a 1:1 port of stats.py (docs/ts-port-handoff.md, stage 2b-B). The Python
-// module's docstring is the documentation (the exact posterior keep rule, the noise floor, the looks bound, the
-// planning modes); each function here names its Python twin.
+// Statistical gate for evalup comparisons.
 //
 // Where the port differs in form, not in result:
 //   - A Python float is a JS number inside the arithmetic and is wrapped (asFloat/float) only where it reaches the

@@ -1,4 +1,4 @@
-// Python 3.11 number semantics for the TypeScript port (docs/ts-port-handoff.md §2, §3; stage 0b).
+// Python 3.11 number semantics.
 //
 // Every float Python prints, rounds or formats goes through here, so a TS run writes the bytes a Python run
 // writes. Proven against CPython 3.11.11 by tests-ts/pynum.test.ts (goldens from tests-ts/golden-gen/gen_pynum.py).
@@ -8,8 +8,8 @@
 //   - a `number` that is integral (Number.isInteger) is a Python int; any other `number` (fraction, NaN, ±inf) is
 //     a Python float;
 //   - a `bigint` is a Python int (what _pyjson gives for integers past ±(2^53−1));
-//   - a `PyFloat` is a Python float whatever its value: `float(1)` prints `1.0`. A porter wraps every value that
-//     is a float in Python and can be integral (`float(x)`), and unwraps with `toNumber` for arithmetic.
+//   - a `PyFloat` is a Python float whatever its value: `float(1)` prints `1.0`. Wrap every value that
+//     is a float in Python and can be integral (`float(x)`), and unwrap with `toNumber` for arithmetic.
 //   - `boolean` is Python's bool (an int subclass: `isInt` says no, arithmetic helpers accept it as 0/1).
 //   - every helper whose Python result is a float (trueDiv, roundF and pyRound of a float, pySum with a float,
 //     totalSeconds, pyPow, normalInvCdf, float //) returns PyFloatValue,
@@ -21,7 +21,7 @@ import { FFIType, dlopen } from "bun:ffi";
 import { PyOverflowError, PyTypeError, PyValueError, PyZeroDivisionError } from "./_pyexc.ts";
 
 // ---------------------------------------------------------------------------------------------------------------
-// Python's exception types live in _pyexc.ts; re-exported here, their first home. `message` is Python's str(exc).
+// Python's exception types live in _pyexc.ts; re-exported here. `message` is Python's str(exc).
 
 export { PyOverflowError, PyTypeError, PyValueError, PyZeroDivisionError };
 /** statistics.StatisticsError, a ValueError. */
@@ -62,7 +62,7 @@ export function asFloat(x: number): PyFloatValue {
   return Number.isInteger(x) ? new PyFloat(x) : x;
 }
 
-/** Python's float(x) for a number the porter knows is a float in Python. */
+/** Python's float(x) for a number that is a float in Python. */
 export function float(x: number | bigint | PyFloat | boolean): PyFloat {
   if (x instanceof PyFloat) return x;
   if (typeof x === "bigint") return new PyFloat(bigToFloat(x));

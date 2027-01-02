@@ -1,6 +1,6 @@
-// The runner fixtures (stage 6, docs/stage-6-plan.md §2, 0.3), ported from tests/_fx_runner.py: the plan builders
-// with Python's key order (each dict is a PyDict, so json.dumps writes the keys as the Python literal did), the
-// span builders, and `runnerFixture`, which gives a `describe` what RunnerCase gave a class.
+// The runner fixtures: the plan builders with Python's key order (each dict is a PyDict, so json.dumps writes the
+// keys as the Python literal did), the span builders, and `runnerFixture`, which gives a `describe` what RunnerCase
+// gave a class.
 //
 //   describe("TestPlanValidation", () => {
 //     const fx = runnerFixture();                       // or runnerFixture(myResponder)

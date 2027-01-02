@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The oracle for scripts/_pyre.ts: what CPython's `re` does, written down.
 
-Run with CPython 3.11 (docs/ts-port-handoff.md: the port's oracle), from evalup/:
+Run with CPython 3.11 (the oracle), from evalup/:
 
     uv run --python 3.11 --no-project python tests-ts/golden-gen/gen_pyre_fuzz.py \
         random --seed 1 --count 50000 --out /tmp/pyre-fuzz-1.jsonl.gz
@@ -37,8 +37,7 @@ lastindex and lastgroup, the first finditer matches, findall, split, subn with
 a template, expand. A triple CPython itself does not finish in TRIPLE_SECONDS
 is dropped and counted in the summary line: it is no oracle for anything.
 
-The corpus mode reads Python sources that are gone: scripts/*.py went at the
-TypeScript cutover (stage 5-B) and tests/ when stage 6 closed. Run it from a
+The corpus mode reads Python sources that are gone. Run it from a
 checkout that still has them, the commit that recorded today's corpus
 (`git worktree add /tmp/pyre-src db39775`, then the corpus command at the top from
 /tmp/pyre-src/evalup), so the corpus is the one that was recorded; from
@@ -263,7 +262,7 @@ class PatternGen:
             q = self.rng.choice(["*", "+", "?", "*", "+", "?", "{2}", "{1,2}",
                                  "{,2}", "{1,}", "{0,1}", "{2,3}", "{0}"])
             r = self.rng.random()
-            # lazy, or possessive (3.11's `*+ ++ ?+ {m,n}+`, stage 5-C)
+            # lazy, or possessive (3.11's `*+ ++ ?+ {m,n}+`)
             return q + "?" if r < 0.35 else q + "+" if r < 0.5 else q
         q = self.pick([
             (16, "*"), (16, "+"), (16, "?"), (6, "{2}"), (6, "{1,2}"), (6, "{,2}"),
@@ -1004,7 +1003,7 @@ def targeted_cases(seed):
             add(p, t, r="-")
     for f in [re.A | re.U, re.L, re.T, re.I | re.A, re.X | re.I]:
         add("a", "a", f, "-")
-    # atomic groups and possessive quantifiers (3.11; stage 5-C): deep
+    # atomic groups and possessive quantifiers (3.11): deep
     # stacks, captures in branches (CPython keeps a failed alternative's
     # start mark), zero-width bodies, the required count, inside repeats
     add(r"(?:a|b)*+c", "ab" * 40000 + "c")

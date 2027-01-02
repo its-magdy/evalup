@@ -1,12 +1,10 @@
-// sim_run -- simulated transcripts at run time, judged, report-only (#33 2b). A 1:1 port of sim_run.py
-// (docs/ts-port-handoff.md, stage 4). The Python module's docstring is the documentation; each function here names
-// its Python twin.
+// sim_run -- simulated transcripts at run time, judged, report-only (#33 2b).
 //
 // Where the port differs in form, not in result:
 //   - Nothing here sends to an app or waits on one: converse's load_scenario starts convert_suite synchronously, and
 //     append_line is synchronous, so `main` returns a number, not a Promise.
 //   - main catches what Python's catches (run_cases.RunnerExit). Anything else ends the process with Bun's error
-//     report and exit 1 where Python printed a traceback (§4.11): an AttributeError, KeyError or TypeError on odd
+//     report and exit 1 where Python printed a traceback: an AttributeError, KeyError or TypeError on odd
 //     JSON is raised by the same operation as in Python (run_cases' aget and sub, a local `for x in` and `x or {}`).
 //   - statistics.median is local; shutil.rmtree(..., ignore_errors=True) is _common.rmtreeIgnoreErrors.
 import { createHash } from "node:crypto";

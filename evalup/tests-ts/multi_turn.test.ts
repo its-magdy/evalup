@@ -1,7 +1,6 @@
-// tests/test_multi_turn.py, all of it. The in-process tests of run_cases came first (stage 3), on
-// scripts/run_cases.ts: TestSessionPlaceholder (render_template) and TestRollUpUnion (roll_up). The rest drive the
-// runner as a subprocess against SS11's stub apps on support/http.ts, and followed in stage 6 (lane 4), same class
-// and test names, same assertions through support/assert.ts. `ts_const("TURN_FILES")` is the import itself here.
+// In-process, on scripts/run_cases.ts: TestSessionPlaceholder (render_template) and TestRollUpUnion (roll_up). The
+// rest drive the runner as a subprocess against SS11's stub apps on support/http.ts. `ts_const("TURN_FILES")` is the
+// import itself here.
 import { beforeEach, describe, expect, test } from "bun:test";
 import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync,
   writeFileSync } from "node:fs";
@@ -61,7 +60,7 @@ describe("TestRollUpUnion", () => {
   });
 });
 
-// -- through the runner (stage 6, lane 4) -------------------------------------
+// -- through the runner -------------------------------------
 
 const msg = (body: JsonValue): string => get(body as Dict, "message", "") as string;
 const up = (): FakeReply => [200, pd({ message: "up" }), {}];

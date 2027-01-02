@@ -1,10 +1,6 @@
-// Turn a simulated transcript into a scripted case (#33 2a): a 1:1 port of sim_replay.py (docs/ts-port-handoff.md,
-// stage 4). The Python module's docstring is the documentation (and its --help text); each function here names its
-// Python twin.
+// Turn a simulated transcript into a scripted case (#33 2a).
 //
 // Where the port differs in form, not in result:
-//   - `plan` and `check` start convert_suite.ts, and `plan` starts make_plan.ts, through _common.scriptArgv (§6),
-//     synchronously, as subprocess.run waits. Every message still names `convert_suite.py` / `make_plan.py`.
 //   - A Python dict or list operation that raises on an off-shape value (`transcript["turns"]` missing, `.get` on a
 //     list) throws here too (exit 1), through the small helpers below.
 //   - The wording check works in code points, as Python's str.find, slices and re spans do.

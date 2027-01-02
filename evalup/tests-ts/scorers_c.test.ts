@@ -1,6 +1,6 @@
-// Ported from tests/test_scorers.py (stage 6, lane 2), part 1 of 3: the scorers' golden-fixture and boundary tests
-// from TestScoreRouting to TestNormalizeTrace. Parts 2-3 are scorers_d/_e.test.ts; TestTrajectoryAnyOf is in
-// scorers.test.ts beside its golden check, and TestNoOpKeepRate in scorers_b.test.ts.
+// Part 1 of 3 of test_scorers: the scorers' golden-fixture and boundary tests from TestScoreRouting to
+// TestNormalizeTrace. Parts 2-3 are scorers_d/_e.test.ts; TestTrajectoryAnyOf is in scorers.test.ts beside its golden
+// check, and TestNoOpKeepRate in scorers_b.test.ts.
 //
 // Each scorer is exercised as a real subprocess (argv, files, exit codes), because that is its actual contract
 // with the run skill.

@@ -1,5 +1,4 @@
-// The first session's context budget (#13): at most ~10.5k tokens of plugin text. Ported from
-// tests/test_context_budget.py (stage 6, lane 6).
+// The first session's context budget (#13): at most ~10.5k tokens of plugin text.
 //
 // A first `/evalup:start` runs start -> discover -> generate -> run in one session, and every file those skills
 // send Claude to lands in the main context. On 2026-11-19 that was ~34k tokens before a single tool result, so the

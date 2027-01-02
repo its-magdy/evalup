@@ -8,7 +8,7 @@
 //     ..."): evalup's own wording, with PyYAML's line and column;
 //   - the class and full str(exc) of every exception, YAMLError or not: scanner and parser errors come from
 //     _yaml11_scan.ts, a port of PyYAML's own scanner and parser, so their wording and marks are PyYAML's too.
-// The cases include the stage 0d review's findings and a sample of its mutation fuzz of two real case files.
+// The cases include a review's findings and a sample of its mutation fuzz of two real case files.
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";

@@ -1,6 +1,4 @@
-// Reliability reducer for repeated runs of the SAME case: a 1:1 port of reduce_repeats.py (docs/ts-port-handoff.md,
-// stage 2b-B). The Python module's docstring is the documentation (pass@k and pass^k, exact combinatorics); each
-// function here names its Python twin.
+// Reliability reducer for repeated runs of the SAME case: pass@k and pass^k, by exact combinatorics.
 import { ArgumentParser } from "./_argparse.ts";
 import { isMain, addVersionFlag, die, loadJsonl, requireRange, printStdout } from "./_common.ts";
 import { type JsonValue, PyDict, type PyKey, dumps, pyDict, pyEq, pySorted } from "./_pyjson.ts";

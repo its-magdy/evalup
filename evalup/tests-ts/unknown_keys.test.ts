@@ -1,5 +1,5 @@
 // A misspelled key in a case or the adapter (#295): it was ignored, so the check it named never ran and a wrong
-// answer passed. validate-cases names every unknown key and run-cases refuses it. No Python twin.
+// answer passed. validate-cases names every unknown key and run-cases refuses it.
 import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";

@@ -3,7 +3,7 @@
 // `git show cd11fdae:evalup/tests-ts/golden-gen/gen_argparse.py`). Each parser is rebuilt here through
 // _argparse's API from the description the generator took off the live Python object, then every argv in the
 // matrix must give Python's exit code, Python's `<prog>: error: <message>` line byte for byte, Python's --version
-// stdout, and Python's namespace. Only --help output is not compared (docs/ts-port-handoff.md §4).
+// stdout, and Python's namespace. Only --help output is not compared.
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -258,7 +258,7 @@ describe("the API", () => {
 describe("stage 4-F: an argparse exit into a stream whose reader is gone, as CPython 3.11", () => {
   // Each CLI started with stdout, stderr or both a pipe whose read end was closed before it started (a Python
   // harness, as Bun has no os.pipe); the other stream captured. The expected status and stream are CPython 3.11's,
-  // measured on every CLI and subcommand against the Python CLIs before the cutover (373 cases, 4-F).
+  // measured on every CLI and subcommand against the Python CLIs.
   const HARNESS = [
     "import os, subprocess, sys",
     "closed = sys.argv[1]",
@@ -279,7 +279,7 @@ describe("stage 4-F: an argparse exit into a stream whose reader is gone, as CPy
   }
 
   const cases: [string, string, string[], number, string][] = [
-    // [cli, closed, args, Python's status, what the open stream gets ("<help>": non-empty, §4.1)]
+    // [cli, closed, args, Python's status, what the open stream gets ("<help>": non-empty)]
     ["stats", "out", ["--help"], 120, "|" + IGNORED],
     ["converse", "out", ["--version"], 120, "|" + IGNORED],
     ["run_cases", "out", ["--help"], 120, "|" + IGNORED],

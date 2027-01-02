@@ -1,6 +1,4 @@
-// Write a Markdown artifact into the state location, from a draft or stdin: a 1:1 port of write_artifact.py
-// (docs/ts-port-handoff.md, stage 2a). The Python module's docstring is the documentation (and its --help text);
-// each function here names its Python twin.
+// Write a Markdown artifact into the state location, from a draft or stdin.
 //
 // Where the port differs in form, not in result:
 //   - die() exits at once, where Python's SystemExit runs the `finally` blocks on its way out; write_atomic
@@ -38,7 +36,7 @@ import {
 import { PyValueError, dumps, pyDict } from "./_pyjson.ts";
 import { pyRepr, strip, utf8Decode, utf8Encode } from "./_pystr.ts";
 
-// The Python's module docstring, which its --help printed whole (RawDescriptionHelpFormatter).
+// --help prints it whole.
 const DESCRIPTION = [
   "Write a Markdown artifact into the state location, from a draft or stdin.",
   "",

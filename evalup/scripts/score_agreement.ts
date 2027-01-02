@@ -1,7 +1,4 @@
-// Judge/human agreement scorer for evalup, the calibration gate: a 1:1 port of score_agreement.py
-// (docs/ts-port-handoff.md, stage 2b-B). The Python module's docstring is the documentation (POSITIVE = fail, the
-// input format, latest-wins, the exactness rules, the thresholds, the sidecar); each function here names its
-// Python twin.
+// Judge/human agreement scorer for evalup, the calibration gate. POSITIVE = fail.
 //
 // Where the port differs in form, not in result: a Python float is a JS number inside the arithmetic and is
 // wrapped (asFloat, roundF) where it reaches the output; `int * float` converts the int first, correctly rounded,

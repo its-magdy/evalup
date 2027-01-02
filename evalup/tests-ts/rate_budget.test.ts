@@ -2,10 +2,9 @@
 // retries included, so a rate-limited app never sees more than N calls in a window. With no budget declared,
 // nothing the runner sends or writes changes.
 //
-// TestRateBudgetUnit and TestRateLimitValidation are in-process, on scripts/run_cases.ts (stage 3). drive() draws
-// from tests-ts/pyrandom.ts, Python's random.Random, so each seed's calls and latencies are the ones the Python test
-// drew. TestPacedRun starts the runner as a subprocess against a real HTTP server (stage 6, lane 1: ported from
-// tests/test_rate_budget.py, deleted).
+// TestRateBudgetUnit and TestRateLimitValidation are in-process, on scripts/run_cases.ts. drive() draws from
+// tests-ts/pyrandom.ts, Python's random.Random, so each seed's calls and latencies are the ones the Python test drew.
+// TestPacedRun starts the runner as a subprocess against a real HTTP server.
 import { describe, expect, test } from "bun:test";
 
 import { join } from "node:path";

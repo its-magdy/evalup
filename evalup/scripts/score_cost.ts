@@ -1,11 +1,8 @@
-// Cost and latency for evalup runs, and the paired diff: a 1:1 port of score_cost.py (docs/ts-port-handoff.md,
-// stage 2b-B). The Python module's docstring is the documentation (the declared price table, which runs can be
-// priced, the holdout seal, the three exact tests and the bootstrap it declines); each function here names its
-// Python twin.
+// Cost and latency for evalup runs, and the paired diff.
 //
 // Where the port differs in form, not in result:
 //   - Every token count, pico-USD figure and integer-millisecond latency is a bigint: Python's ints are unbounded
-//     and the docstring's point is that cost is exact integer arithmetic until rendered. A count reaches the output
+//     and cost is exact integer arithmetic until rendered. A count reaches the output
 //     as a number when it fits in 2^53 − 1 (_pyjson's value model).
 import { ArgumentParser } from "./_argparse.ts";
 import {
@@ -74,7 +71,7 @@ export const TRAJECTORY = "trajectory.json";
 export const PRICE_SCHEMA = "evalup/price-table/1";
 // #105: optional per model, both or neither.
 export const CACHE_PRICE_FIELDS = ["cache_read_per_mtok", "cache_write_per_mtok"] as const;
-// The trajectory's per-call cache keys (normalize_trace.py CACHE_ATTRS), present only when the trace reported them.
+// The trajectory's per-call cache keys (normalize_trace.ts CACHE_ATTRS), present only when the trace reported them.
 export const CACHE_USAGE_KEYS = ["cache_read_input_tokens", "cache_write_input_tokens"] as const;
 // What a call with no gen_ai.request.model is reported, and priced, under.
 export const ABSENT_MODEL = "<model attribute absent>";

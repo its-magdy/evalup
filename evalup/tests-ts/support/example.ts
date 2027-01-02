@@ -1,6 +1,6 @@
-// The quickstart example's fixtures (stage 6), ported from the Python suite's ExampleCase (tests/_fx_example.py):
-// `exampleFixture` gives a `describe` what ExampleCase gave a class: a temp state directory, the HelpdeskApp up,
-// the committed converted.json, and the plan run/SKILL.md SS1 builds from plan.template.json.
+// The quickstart example's fixtures: `exampleFixture` gives a `describe` what ExampleCase gave a class: a temp state
+// directory, the HelpdeskApp up, the committed converted.json, and the plan run/SKILL.md SS1 builds from
+// plan.template.json.
 import { beforeEach } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

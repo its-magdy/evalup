@@ -1,6 +1,4 @@
-// Deterministic execution-accuracy scorer for data-Q&A agents: a 1:1 port of score_execution.py
-// (docs/ts-port-handoff.md, stage 2b). The Python module's docstring is the documentation (and its --help text);
-// each function here names its Python twin.
+// Deterministic execution-accuracy scorer for data-Q&A agents.
 //
 // Where the port differs in form, not in result:
 //   - as_number's float is a JavaScript number (a Python float is an IEEE double); it is never output, only

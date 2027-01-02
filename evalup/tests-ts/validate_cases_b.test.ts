@@ -1,6 +1,6 @@
-// validate_cases' finding-by-finding tests, ported from the Python suite (stage 6), part 1: the clean suite, the
-// ERROR findings, the expect-to-layer map, unsupported regexes, the WARN findings and conversation cases. The script
-// runs as a real subprocess (tests-ts/fixtures/lane3-validate.ts). Part 2 is validate_cases_c.test.ts.
+// validate_cases' finding-by-finding tests, part 1: the clean suite, the ERROR findings, the expect-to-layer map,
+// unsupported regexes, the WARN findings and conversation cases. The script runs as a real subprocess
+// (tests-ts/fixtures/lane3-validate.ts). Part 2 is validate_cases_c.test.ts.
 import { describe, test } from "bun:test";
 
 import { writeFileSync } from "node:fs";
@@ -444,8 +444,8 @@ describe("TestExpectMapsToTheLayerTheRunnerScores", () => {
 });
 
 describe("TestUnsupportedRegex", () => {
-  // Stage 5-C: a /regex/ entry using a construct CPython's re accepts and evalup's engine refuses is an error, by
-  // name, so it can never read 'invalid regex' (and a must_not_contain never fail) in a scored run.
+  // a /regex/ entry using a construct CPython's re accepts and evalup's engine refuses is an error, by name, so it
+  // can never read 'invalid regex' (and a must_not_contain never fail) in a scored run.
   const fx = validateFixture();
 
   test("test_named_escape_is_an_error_naming_the_construct", async () => {

@@ -1,6 +1,4 @@
-// Execution engine for evalup: run one resolved plan against the app. A 1:1 port of run_cases.py
-// (docs/ts-port-handoff.md, stage 3). The Python module's docstring is the documentation (and docs/runner-contract.md
-// the spec); each function here names its Python twin.
+// Execution engine for evalup: run one resolved plan against the app. docs/runner-contract.md is the spec.
 //
 // Where the port differs in form, not in result:
 //   - Bun has no blocking network or pipe I/O, so every function that reaches the app, a scorer, a trace store or a
@@ -591,7 +589,7 @@ export function validatePlan(plan: unknown, outDir: string, resume = false): Dic
   return p;
 }
 
-/** unknown_keys (#295, no Python twin): [how many case and adapter keys nothing reads, the first one's name, its
+/** unknown_keys (#295): [how many case and adapter keys nothing reads, the first one's name, its
  * nearest known key, whether its case is sealed]. Such a key drops the check or setting it meant, so a wrong answer could pass for whoever never
  * ran validate_cases. --probe and converse do not ask for this check: they give no verdict. */
 function unknownPlanKeys(plan: Dict): [count: number, name: string, nearest: string | null, sealed: boolean] {
@@ -681,7 +679,7 @@ export function validateCasesBlock(plan: Dict): void {
       badInput(`cases[${index}] has a split that is not a list of ${SPLITS.join(", ")}: it may have been meant as a ` +
         "holdout or canary case, so nothing is run -- fix the split and convert again (evalup validate-cases names it)");
     }
-    // No Python twin (stage 5-C): a check the Python scored must not read "invalid regex" here. The entry itself
+    // A check the Python scored must not read "invalid regex" here. The entry itself
     // is not printed: it may be a sealed case's.
     const refused = refusedRegexEntries(case_);
     if (refused.length > 0) {
@@ -699,7 +697,7 @@ export function validateCasesBlock(plan: Dict): void {
   }
 }
 
-/** Refuse case ids that differ only by letter case (#327, no Python twin): where letter case is ignored, both name one
+/** Refuse case ids that differ only by letter case (#327): where letter case is ignored, both name one
  * cases/<id>/, so one case overwrites the other. A sealed id is not printed, nor its twin, which is the same id. */
 function refuseCaseTwins(plan: Dict): void {
   const cases = plan.get("cases") as Dict[];
@@ -790,7 +788,7 @@ export function validateAdapterBlock(plan: Dict, refuseKeys = false): void {
 
   validateRateLimit(get(invocation, "rate_limit"));
 
-  // No Python twin (stage 5-C): result_pattern using a construct CPython compiles and the engine refuses would
+  // A result_pattern using a construct CPython compiles and the engine refuses would
   // leave every case's result unread where the Python read it.
   const resultPattern = get(invocation, "result_pattern");
   if (isStr(resultPattern)) {
@@ -1774,7 +1772,7 @@ let SIGINT_AT_ENTRY = false;
 /** From here a SIGINT is the runner's KeyboardInterrupt (Python's default_int_handler), unless ignored at start. Not
  * before the plan is read: `--plan -` reads stdin synchronously, which a listener could not cut short, and until
  * then nothing is written and nothing started -- Bun's default ends the process by SIGINT there, as Python's
- * KeyboardInterrupt did (its traceback aside, §4.11). */
+ * KeyboardInterrupt did (its traceback aside). */
 function sigintFromHere(): void {
   if (SIGINT_AT_ENTRY) listenForSigint();
 }
@@ -7391,7 +7389,7 @@ function rmtree(path: string): void {
   rmSync(path, { recursive: true });
 }
 
-/** The `.ts` twin of a `.py` script path: the scorer the plan names is started as its TypeScript port. */
+/** The `.ts` file of a `.py` name: the scorer as the verdict rows name it. */
 function tsTwin(path: string): string {
   return path.endsWith(".py") ? path.slice(0, -3) + ".ts" : path;
 }

@@ -1,4 +1,4 @@
-// No native RegExp in scripts/ (docs/ts-port-handoff.md §2, "No native RegExp on a user pattern").
+// No native RegExp in scripts/.
 //
 // The rule. A user-supplied pattern is compiled and matched by scripts/_pyre.ts, never by `new RegExp`: Bun's
 // engine returns a silent wrong "no match" on a runaway pattern, cannot be interrupted, and differs from Python
@@ -12,7 +12,7 @@
 //
 // What this test cannot see: `text.match("...")`, `text.search("...")` and `text.matchAll("...")` with a
 // STRING argument compile a RegExp implicitly, and look the same as `_pyre`'s `pattern.match(text)`. Those are on
-// the review checklist (§9.3), not here.
+// the review, not here.
 import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
@@ -25,10 +25,10 @@ interface Allowed {
   why: string;
 }
 
-// Stage 0b's character tests. The `\p{…}` ones are the only way to reach ICU's Unicode tables; each is
-// anchored, single-character, flag `u` only, and its answer is then masked to CPython 3.11's Unicode 14 tables
-// (tests-ts/golden/pystr.jsonl.gz checks every code point). They classify characters; no user pattern reaches
-// them. Reviewed in #221.
+// Character tests. The `\p{…}` ones are the only way to reach ICU's Unicode tables; each is anchored,
+// single-character, flag `u` only, and its answer is then masked to CPython 3.11's Unicode 14 tables
+// (tests-ts/golden/pystr.jsonl.gz checks every code point). They classify characters; no user pattern reaches them.
+// Reviewed in #221.
 const ALLOWED: Allowed[] = [
   {
     file: "scripts/_pyjson.ts",

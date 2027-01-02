@@ -1,14 +1,11 @@
-// Read a finished run and say, in an exit code, whether it may merge: a 1:1 port of gate.py
-// (docs/ts-port-handoff.md, stage 2b-C). The Python module's docstring is the documentation (and its --help text);
-// each function here names its Python twin.
+// Read a finished run and say, in an exit code, whether it may merge.
 //
 // Where the port differs in form, not in result:
 //   - A count is an int of any size (_pyjson gives a bigint past 2^53 - 1), and Python's bool is an int: the
 //     arithmetic on counts goes through intOf/intAdd/intSub, which follow Python's.
 //   - `map(str, x)` over a value that is not a list iterates it as Python would (a str by code point, a dict by
 //     key) and raises Python's TypeError for one that is not iterable, through pyIter.
-//   - run_cases --verify is started with _common.scriptArgv(<scripts>/run_cases.ts) (stage 3). Messages keep the
-//     run_cases.py wording.
+//   - run_cases --verify is started with _common.scriptArgv(<scripts>/run_cases.ts).
 import { readFileSync, readdirSync } from "node:fs";
 
 import { ArgumentParser } from "./_argparse.ts";

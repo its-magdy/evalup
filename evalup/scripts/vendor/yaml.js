@@ -1,7 +1,7 @@
 // GENERATED FILE, do not edit. eemeli yaml 2.9.1, bundled by esbuild 0.28.2 from
 // node_modules/yaml/browser/dist/index.js (the package's ESM build), as bun.lock pins both.
 // Rebuild from evalup/ with `bun run build:vendor-yaml`; tests-ts/vendor_yaml.test.ts byte-compares it.
-// Only scripts/_yaml11.ts imports it (docs/ts-port-handoff.md §2).
+// Only scripts/_yaml11.ts imports it.
 //
 // The package's LICENSE (ISC):
 //

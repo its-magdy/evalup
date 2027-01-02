@@ -1,5 +1,4 @@
-// ci/github-actions.yml, the workflow template users copy (#40, item 2). Ported from tests/test_ci_template.py
-// (stage 6, lane 6).
+// ci/github-actions.yml, the workflow template users copy (#40, item 2).
 //
 // ci.yml's `ci-template` job runs the template's shell steps for real (tests-ts/tools/run_template.ts). What that
 // job cannot see is pinned here: the `uses:` steps it skips must be the ones the job itself runs, and the template
@@ -72,8 +71,7 @@ describe("TestTemplateText", () => {
   });
 
   test("test_ci_runs_it_and_ci_ok_needs_that_job", () => {
-    // The ci-template job's command, which moved with the step runner (tests/run_template.py, Python + PyYAML,
-    // became tests-ts/tools/run_template.ts in stage 6, lane 6).
+    // The ci-template job's command.
     assertIn("bun tests-ts/tools/run_template.ts", ci);
     const m = search(String.raw`(?m)^    needs: \[(.*)\]$`, ci);
     if (m === null) throw new TypeError("'NoneType' object has no attribute 'group'");

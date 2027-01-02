@@ -1,5 +1,4 @@
-// Trajectory matching for evalup: a 1:1 port of trajectory_match.py (docs/ts-port-handoff.md, stage 2b). The
-// Python module's docstring is the documentation (and its --help text); each function here names its Python twin.
+// Trajectory matching for evalup.
 //
 // Where the port differs in form, not in result:
 //   - A Counter over tool names is a Map<string, number> (every name is an NFC string by then); `Counter(a) |

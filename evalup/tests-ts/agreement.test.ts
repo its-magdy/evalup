@@ -1,10 +1,10 @@
-// tests/test_agreement.py, ported (stage 6): scripts/score_agreement.ts and the judged gate it feeds.
+// scripts/score_agreement.ts and the judged gate it feeds.
 //
 // The scorer is exercised as a real subprocess, because argv + stdout JSON + exit code is its actual contract with
 // the calling skill. The gate is the point. Before this scorer, `judge.status: calibrated` was a word an LLM wrote
 // into profile.yaml -- `profile-schema.md` said the flag was DERIVED and nothing derived it. So TestJudgedGate is not
 // an add-on: it asserts that the flag alone no longer opens the judged layer, which is the half of the fix that
-// lives in run_cases.ts (in-process, since stage 3).
+// lives in run_cases.ts (in-process).
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

@@ -1,6 +1,6 @@
-// validate_cases' subprocess fixtures (stage 6, lane 3), ported from the Python suite's ValidateTest: the script is
-// run as a REAL subprocess because its contract with the calling skill is argv + stdout JSON + exit code, not an API.
-// Shared by validate_cases_b.test.ts and validate_cases_c.test.ts.
+// validate_cases' subprocess fixtures: the script is run as a REAL subprocess because its contract with the calling
+// skill is argv + stdout JSON + exit code, not an API. Shared by validate_cases_b.test.ts and
+// validate_cases_c.test.ts.
 import { afterEach, beforeEach } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

@@ -1,7 +1,6 @@
-// pin_baseline's tests, ported from the Python suite (stage 6): reports/baseline.json is written by a script, never
-// by hand (#53). A live session pinned three times in forty minutes by copying manifest fields into a hand-written
-// file; one wrong key breaks every later diff silently. TestPinNotes calls scripts/pin_baseline.ts in-process;
-// TestPinBaseline starts it as a subprocess.
+// pin_baseline's tests: reports/baseline.json is written by a script, never by hand (#53). A live session pinned
+// three times in forty minutes by copying manifest fields into a hand-written file; one wrong key breaks every later
+// diff silently. TestPinNotes calls scripts/pin_baseline.ts in-process; TestPinBaseline starts it as a subprocess.
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

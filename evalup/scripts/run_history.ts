@@ -1,5 +1,4 @@
-// Longitudinal view over a state dir's runs for evalup: a 1:1 port of run_history.py (docs/ts-port-handoff.md,
-// stage 2a). The Python module's docstrings are the documentation; each function here names its Python twin.
+// Longitudinal view over a state dir's runs for evalup.
 //
 // Where the port differs in form, not in result:
 //   - The exact null's polynomial coefficients are bigints (Python's ints are unbounded); a count printed in the

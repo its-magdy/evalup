@@ -1,5 +1,4 @@
-// Report a finished run by business rule (#26): a 1:1 port of rule_report.py (docs/ts-port-handoff.md, stage
-// 2b-D). The Python module's docstring is the documentation; each function here names its Python twin.
+// Report a finished run by business rule (#26).
 //
 // rule_report.py imports profile_rules, rule_check and rule_status from validate_cases.py; this imports the same
 // three from validate_cases.ts.

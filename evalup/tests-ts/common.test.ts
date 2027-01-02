@@ -138,8 +138,7 @@ describe("nfc", () => {
 });
 
 // ---------------------------------------------------------------------------------------------------------------
-// The process: exit codes, stdout bytes, stderr. Each case runs common_driver.ts (started through scriptArgv, the
-// §6 argv) in a scratch directory and compares it with what CPython did, as recorded below.
+// The process: exit codes, stdout bytes, stderr. Each case runs common_driver.ts (started through scriptArgv) in a scratch directory and compares it with what CPython did, as recorded below.
 
 const PYTHON = process.env["EVALUP_TEST_PYTHON"] ?? "python3";
 const DRIVER = join(import.meta.dir, "golden-gen", "common_driver");
@@ -155,8 +154,7 @@ function run(argv: string[], cwd: string): Ran {
   return { code: p.exitCode ?? -1, stdout: p.stdout.toString(), stderr: p.stderr.toString() };
 }
 
-/** CPython 3.11's answers, recorded from common_driver.ts's Python twin on scripts/_common.py before the cutover
- * deleted it (`git show cd11fdae:evalup/tests-ts/golden-gen/common_driver.py`;
+/** CPython 3.11's answers, recorded from common_driver.ts's Python twin on scripts/_common.py (`git show cd11fdae:evalup/tests-ts/golden-gen/common_driver.py`;
  * golden/common_process.json): exit status, stdout, and stderr unless the status is 1. */
 interface Recorded {
   code: number;
@@ -570,8 +568,7 @@ describe("stage 3-D: PEP 538 at startup, against Python in a subprocess", () => 
 
 describe("stage 4-F: rmtreeIgnoreErrors is CPython 3.11's fd-based shutil.rmtree(ignore_errors=True)", () => {
   // The same tree twice: Python's shutil.rmtree(..., ignore_errors=True) on one, rmtreeIgnoreErrors on the other.
-  // Measured against 3.11 on 1,549 trees (.handoff/rmtree/cmp.py, 4-F); the old copies in judge_run.ts and
-  // sim_run.ts removed an empty directory they could not open (mode 000, 300), which Python skips.
+  // Measured against 3.11 on 1,549 trees. Python skips an empty directory it cannot open (mode 000, 300).
   const root = process.getuid?.() === 0; // root opens a mode-000 directory
   const dir = mkdtempSync(join(tmpdir(), "evalup-rmtree-"));
   afterAll(() => {
@@ -665,7 +662,7 @@ describe("stage 4-F: a CLI's ordinary output into a stream whose reader is gone,
   // writeStdout/writeStderr keep Python's byte counts (TextIOWrapper's 8,192-byte chunk over a BufferedWriter of
   // st_blksize), so a reader gone is Python's: held output fails at exit ("Exception ignored", 120), a print bigger
   // than the buffer raises BrokenPipeError at once (uncaught: exit 1), a crash whose traceback cannot reach stderr
-  // is 120. Measured on all 31 CLIs (207 cases, .handoff/epipe/out_cmp.py, 4-F). Each case runs the Python CLI
+  // is 120. Measured on all 31 CLIs (207 cases). Each case runs the Python CLI
   // beside the TypeScript one; Python's side is held to 3.11's answers only when it is 3.11 (3.14 words the
   // unraisable line otherwise, and its pathlib and shutdown differ on two of these cases).
   const IGNORED = "Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' encoding='utf-8'>\n" +
@@ -688,8 +685,8 @@ describe("stage 4-F: a CLI's ordinary output into a stream whose reader is gone,
     must_contain: Array.from({ length: 3000 }, (_, i) => `word${i}`) }) })));
   const LONG = "/nonexistent-4f/" + "a".repeat(20000);
 
-  // CPython 3.11's answer for `stats --holdout-power 20` with stderr's reader gone, recorded before the cutover; the
-  // error's words are this evalup's (#318).
+  // CPython 3.11's answer for `stats --holdout-power 20` with stderr's reader gone, recorded; the error's words are
+  // this evalup's (#318).
   const FINE_PY: [number, string] = [2, "{\"error\": \"--holdout-power needs --headroom C (optimize step 2: evalup optimize-plan estimates it)\"}\n|"];
 
   function both(closed: string, cli: string, args: string[]): { ts: [number, string] } {

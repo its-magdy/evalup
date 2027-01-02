@@ -1,7 +1,7 @@
-// Python as a child, only for tests whose SUBJECT is Python (stage 6, docs/stage-6-plan.md §2, 0.3 and §4.2): the
-// runner contract's §9(b) python block, executed as written. (faultdesk's constants came through here until
-// faultdesk.py became faultdesk.ts on 2026-12-20, and the 3.9 parse check until function mode's worker went in
-// 0.5.0.) Everything else a test needs from Python's behaviour is in scripts/_py*.ts or support/assert.ts.
+// Python as a child, only for tests whose SUBJECT is Python: the runner contract's §9(b) python block, executed as
+// written. (faultdesk's constants came through here until faultdesk.py became faultdesk.ts on 2026-12-20, and the 3.9
+// parse check until function mode's worker went in 0.5.0.) Everything else a test needs from Python's behaviour is in
+// scripts/_py*.ts or support/assert.ts.
 import { type JsonValue, loads } from "../../scripts/_pyjson.ts";
 import { PYTHON, ROOT, type RunOptions, type RunResult, run } from "./proc.ts";
 

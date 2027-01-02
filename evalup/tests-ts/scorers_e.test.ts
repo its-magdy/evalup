@@ -1,7 +1,5 @@
-// Ported from tests/test_scorers.py (stage 6, lane 2), part 3 of 3: TestScoreExecutionUnits to the end of the
-// file.
-// Each scorer is exercised as a real subprocess (argv, files, exit codes), because that is its actual contract
-// with the run skill.
+// Part 3 of 3 of test_scorers: TestScoreExecutionUnits to the end of the file. Each scorer is exercised as a real
+// subprocess (argv, files, exit codes), because that is its actual contract with the run skill.
 import { describe, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
@@ -226,8 +224,7 @@ describe("TestEncodingContract", () => {
   // contract), while under latin-1/cp1252 it did not raise at all and decoded to mojibake, so a must_contain on the
   // euro sign FAILED a correct answer. A verdict must not depend on the reviewer's locale.
   //
-  // Stage 6: the CLIs are Bun now; the locale is still set on the child, and the verdict must still be
-  // byte-identical.
+  // The locale is set on the child, and the verdict must be byte-identical.
   const fx = new ScorerFixture();
 
   // Disables PEP 540 UTF-8 mode and PEP 538 C-locale coercion, which would otherwise quietly hand a Python
