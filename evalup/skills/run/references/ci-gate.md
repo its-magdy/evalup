@@ -223,7 +223,12 @@ manifest). The last kind is named under `not counted`
 runnable, and `${CLAUDE_PLUGIN_ROOT}/ci/github-actions.yml` is it as a
 GitHub Actions workflow to copy into the app's repository, plugin pinned by
 `EVALUP_REF` (the release tag `v0.6.0`; a commit SHA also works), `--baseline` used when `reports/baseline.json` is committed with
-its run directory; README "CI workflow template" lists what to edit). The
+its run directory; README "CI workflow template" lists what to edit).
+`evalup run .evalup --mode regression --yes` makes the five in one: exit 0 gate
+open, 1 gate closed, 2 bad input or a suite error, 3–7 `run-cases`' own, 70 a
+step crashed. Never add `--show-cases` in CI: it prints the app's answers. For
+`--baseline`, `--rerun` or a floor, run `evalup gate` on its run directory; a
+re-run's suite is then `.evalup/work/<run-id>/converted.json`. The
 validate step stops the job on a non-zero exit; it is what
 refuses a gating case or canary covering a business rule no human
 confirmed (`unconfirmed_rule_gates`), so skipping it lets an inferred rule

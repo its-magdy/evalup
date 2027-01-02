@@ -213,8 +213,12 @@ Run them anyway: CI checks only what a PR has pushed.
   `make_plan.ts` and by the runner reading an old `plan.json`.
 - **`evalup run` (`run.ts`) is a chain of the other CLIs, each its own process.**
   A check, a refusal or a number belongs in the CLI that owns it; `run.ts`
-  decides only when to stop and what to print. Each run has its own plan file,
-  `work/plan-<run-id>.json`, since two can run at once. It starts nothing bigger than a
+  decides only when to stop and what to print. Each run has its own directory,
+  `work/<run-id>/`, made exclusively before the suite is read, since two can run
+  at once; it goes when no run started. The app's text is printed under
+  `--show-cases` alone: a new line that could hold some asks for the flag. Exit 1
+  means a closed gate, so a step's own 1 never passes through: without the output
+  that explains it, it is a crash (70). It starts nothing bigger than a
   smoke run of 15 cases without `--yes`, never approves, never pins, and refuses
   a holdout run. The runner writes to its stdout and stderr directly, so a run
   outlives a killed parent, and `wait-run` finds `run_cases.ts` in `ps`.

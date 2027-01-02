@@ -176,8 +176,8 @@ your-app/.evalup/
 
 **What is versioned, and who commits it.** evalup never commits anything;
 you do. Everything above is meant to be versioned with the app except
-`work/` (derived files, rebuilt every run) and `quotes.local.md`. With
-`data.may_contain_pii: true` in `adapter.yaml`, evalup also git-ignores what
+`work/` (derived files; each `evalup run` has its own in `work/<run-id>/`) and
+`quotes.local.md`. With `data.may_contain_pii: true` in `adapter.yaml`, evalup also git-ignores what
 can hold your app's raw answers: a run's `cases/`, `judge/`, `simulations/` and
 `run.log`, review pages (`*.html`), `simulations/runs/`, `simulations/checks/`
 and `work/`. It adds the missing lines to the `.gitignore` files in the state
@@ -601,23 +601,27 @@ Other `run` flags: `--tag <component>`, `--filter-failing`, `--layer X`,
 `reports/baseline.json`.
 
 **One run, one command.** `evalup run <state-dir> --mode smoke|regression|targeted`
-converts the suite, validates it, plans, runs, gates, and prints each failing
-case, the business rules and the numbers of a report. It is what `/evalup:run`
+converts the suite, validates it, plans, runs, gates, and prints the gate's
+verdict, the business rules and the numbers of a report. It is what `/evalup:run`
 calls, and it runs without Claude too. An error in the suite stops it before your
 app is called. So does the cost: anything but a smoke run of 15 cases or fewer
-prints an estimate and stops until you add `--yes`. A regression run is compared
-with the pinned baseline, at its `k`, except under `--layer` or another `--k`;
-`--no-baseline` drops that. It never
+prints an estimate and stops until you add `--yes`. Your app's answers are
+printed only with `--show-cases`, so leave it out in CI; without it
+the verdict is printed as `evalup gate` prints it, which quotes an app's error
+text only when the adapter says `may_contain_pii: false`. What the run was made
+from (the converted suite, the validator's report, the plan) stays in
+`work/<run-id>/`. A regression run is compared with the pinned baseline, at its
+`k`, except under `--layer` or another `--k`; `--no-baseline` drops that. It never
 approves an adapter, never pins a baseline, and refuses `--mode holdout`.
 
 | Exit | `evalup run` |
 |---|---|
 | 0 | The run finished and its gate is open (failures that do not gate are listed) |
-| 1 | The suite has an error and nothing ran, or a step broke |
-| 2 | Bad input or usage |
+| 1 | The run finished and its gate is **closed**, as `evalup gate` says it |
+| 2 | Bad input or usage, an error in the suite (nothing ran), or a run the gate cannot read |
 | 3–7 | `evalup run-cases`' own code: 3 refused before the first call, 4 a canary failed, 5 too many infra errors, 6 artifacts missing, 7 a scorer failed |
 | 9 | Stopped on the cost, before any app call |
-| 10 | The run finished and its gate is **closed** (`evalup gate` alone says 1) |
+| 70 | A step crashed: no answer about the suite or the app |
 | 128 + N | Killed by signal N; `evalup wait-run <run dir>` prints how to resume |
 
 ---
