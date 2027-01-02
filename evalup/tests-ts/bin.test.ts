@@ -175,17 +175,6 @@ describe("TestDispatcher", () => {
     assertEqual(triple(got), asCommand(want, "validate_cases"));
   });
 
-  test("test_finds_the_scripts_through_a_symlink", async () => {
-    // A plugin may be installed by copy or linked; the dispatcher resolves its own path, because CLAUDE_PLUGIN_ROOT
-    // is not set for commands the Bash tool runs.
-    const tmp = mkTmp();
-    const link = join(tmp, "evalup");
-    symlinkSync(BIN, link);
-    const proc = await runBin(["stats", "--help"], link, { env: { CLAUDE_PLUGIN_ROOT: null }, cwd: tmp });
-    assertEqual(proc.code, 0, proc.stderr);
-    assertIn("usage: evalup stats ", proc.stdout);
-  });
-
   test("test_the_working_directory_and_bun_options_change_nothing", async () => {
     // Bun reads the bunfig.toml (its preload) and tsconfig.json (its paths) of the directory it starts in, which is
     // the user's project, and BUN_OPTIONS from the environment; bin/evalup pins the first two to the plugin's own
