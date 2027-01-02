@@ -1,12 +1,13 @@
-// The run-time judge pass, every deterministic step of it: a 1:1 port of judge_run.py (docs/ts-port-handoff.md,
-// stage 2b-E). The Python module's docstring is the documentation (and its --help text); each function here names
-// its Python twin.
+// The run-time judge pass, every deterministic step of it: a 1:1 port of judge_run.py; each function here names its
+// Python twin. docs/judge-run.md is the design and this script is its §5 (packets: §20). The run skill launches the
+// judge; this script decides what to launch, checks what came back and folds it, so the skill never edits or composes
+// a verdict.
 //
 // THE WALL (docs/judge-run.md SS8): a judged verdict is `unjudged`, `provisional` or `calibrated`, and none of the
-// three reaches a gate, stats.py or an optimize objective. judged.json is a file nothing on the decision path opens.
+// three reaches a gate, stats.ts or an optimize objective. judged.json is a file nothing on the decision path opens.
 //
 // Where the port differs in form, not in result:
-//   - `plan` starts convert_suite.ts through _common.scriptArgv (§6). Every message still names `convert_suite.py`.
+//   - `plan` starts convert_suite.ts through _common.scriptArgv.
 //   - A Python dict or list operation that raises on an off-shape value (`plan["max_calls"]` missing, `.get` on a
 //     string) throws here too (exit 1), through the small helpers below.
 //   - quote_found works in code points, as Python's str.find and len do, so MAX_REDACTED_SPAN counts the same
@@ -508,7 +509,7 @@ function indexRubrics(entries: readonly JsonValue[]): Dict {
             ["canary_guard", truthy(dget(c, "canary_guard"))],
             ["grounded", truthy(dget(c, "grounded"))],
           ]);
-          // #26: the business rule a criterion judges, for rule_report.py. Never in the judge's prompt.
+          // #26: the business rule a criterion judges, for rule_report.ts. Never in the judge's prompt.
           if (typeof dget(c, "rule") === "string") crit.set("rule", at(c, "rule"));
           return crit;
         }),

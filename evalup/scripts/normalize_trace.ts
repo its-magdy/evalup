@@ -1,6 +1,19 @@
-// OTel trace -> evalup trajectory normalizer: a 1:1 port of normalize_trace.py (docs/ts-port-handoff.md, stage 2b).
-// The Python module's docstring is the documentation (and its --help text); each function here names its Python
+// OTel trace -> evalup trajectory normalizer: a 1:1 port of normalize_trace.py; each function here names its Python
 // twin.
+//
+// What it says of a trace, and what it does not:
+//   - `incomplete` is for a trace that did not arrive whole or cannot be read (no span of it, an orphaned parent, a
+//     tool span with no name, tool spans of another convention): the runner then gives the trace layers
+//     infra_incomplete, never a fail. Content the app did not capture (a tool result) is not that: it is in `checks`,
+//     and limits only the checks that need it. No matching span is reported with the file's span count, so a mistyped
+//     --trace-id differs from a trace the app never sent.
+//   - A failed tool call has no result by the convention, as with content capture off, so the span's error is read too:
+//     "the tool was called" is not "the tool worked".
+//   - A span missing a timestamp has a null duration: a made-up 0 would spoil every latency figure.
+//   - Cache counts are recorded, never interpreted: whether they are part of input_tokens is the trace source's
+//     accounting (docs/runner-contract.md §5.7).
+//   - Tokens roll up to the nearest agent span, but a tool call names no owning agent: nothing downstream reads one, so
+//     agent-scoped expectations are reserved.
 //
 // Where the port differs in form, not in result:
 //   - The input is any JSON an exporter or a converter emitted, and the Python probes it with `in`, `.get`, iteration and `int()`

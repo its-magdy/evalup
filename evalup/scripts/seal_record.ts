@@ -1,6 +1,5 @@
-// Write optimize's seal record, reports/holdout-seal.json (#143): a 1:1 port of seal_record.py
-// (docs/ts-port-handoff.md, stage 2b-C). The Python module's docstring is the documentation (and its --help text);
-// each function here names its Python twin.
+// Write optimize's seal record, reports/holdout-seal.json (#143): a 1:1 port of seal_record.py; each function here
+// names its Python twin. The rules are in DESCRIPTION below, which --help prints.
 //
 // Where the port differs in form, not in result:
 //   - die() exits at once, where Python's SystemExit runs the `finally` blocks on its way out; write_atomic
@@ -880,7 +879,7 @@ function cmdArchive(stateDir: string, ledgerArg: string, fromVersion: Int | null
   return out;
 }
 
-// The Python's module docstring, which its --help printed whole (RawDescriptionHelpFormatter).
+// Printed whole by --help, line breaks kept.
 const DESCRIPTION = [
   "Write optimize's seal record, reports/holdout-seal.json (#143).",
   "",

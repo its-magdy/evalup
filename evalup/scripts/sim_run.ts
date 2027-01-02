@@ -1,12 +1,14 @@
-// sim_run -- simulated transcripts at run time, judged, report-only (#33 2b). A 1:1 port of sim_run.py
-// (docs/ts-port-handoff.md, stage 4). The Python module's docstring is the documentation; each function here names
-// its Python twin.
+// sim_run -- simulated transcripts at run time, judged, report-only (#33 2b). A 1:1 port of sim_run.py; each function
+// here names its Python twin. The design is docs/multi-turn-phase2b.md (§10: as built), the steps
+// skills/run/references/simulate-run.md, and what may not read its files CONTRIBUTING.md, "Simulated transcripts at run
+// time are walled off". --experimental-simulate is a flag only, never a plan key or a profile default, so a copied plan
+// or a CI template cannot turn it on.
 //
 // Where the port differs in form, not in result:
 //   - Nothing here sends to an app or waits on one: converse's load_scenario starts convert_suite synchronously, and
 //     append_line is synchronous, so `main` returns a number, not a Promise.
 //   - main catches what Python's catches (run_cases.RunnerExit). Anything else ends the process with Bun's error
-//     report and exit 1 where Python printed a traceback (§4.11): an AttributeError, KeyError or TypeError on odd
+//     report and exit 1 where Python printed a traceback: an AttributeError, KeyError or TypeError on odd
 //     JSON is raised by the same operation as in Python (run_cases' aget and sub, a local `for x in` and `x or {}`).
 //   - statistics.median is local; shutil.rmtree(..., ignore_errors=True) is _common.rmtreeIgnoreErrors.
 import { createHash } from "node:crypto";
@@ -73,7 +75,7 @@ export const NOTHING_GATES =
   "does not depend on it. Never compare it across runs: a candidate that " +
   "asks more questions exposes more simulated turns, and so more " +
   "simulator error.";
-// judge_run.py's estimate inputs (SS11), and #191's main-session share.
+// judge_run.ts's estimate inputs (SS11), and #191's main-session share.
 export const JUDGE_LAUNCH_TOKENS = [17_000, 35_000] as const;
 export const MAIN_LOOP_NOTE =
   "the main session's loop (launch, Write, `converse turn`) measured " +

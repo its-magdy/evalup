@@ -1,6 +1,9 @@
-// Python 3.11's json module for the TypeScript port (docs/ts-port-handoff.md §2, §3; stage 0b): `loads` and `dumps`
-// byte-identical to CPython for everything the scripts read and write. Proven against CPython 3.11.11 by
-// tests-ts/pyjson.test.ts (goldens from tests-ts/golden-gen/gen_pyjson.py).
+// Python 3.11's json module for the TypeScript port: `loads` and `dumps` byte-identical to CPython for everything the
+// scripts persist, hash or print (CONTRIBUTING.md, "The runtime, and why it looks like this").
+// JSON.stringify writes the float 1.0 as `1` and 1e16 as 10000000000000000, and a plain object moves integer-like
+// keys to the front; the seal, the replay checks, `plan_sha256` and the series key are hashes over this text.
+// Proven against CPython 3.11.11 by tests-ts/pyjson.test.ts (goldens from tests-ts/golden-gen/gen_pyjson.py, which a
+// larger --count and another --seed make a local fuzz, compared by tests-ts/golden-gen/check.ts).
 //
 // The value model (shared with _pynum and _pystr):
 //   null / boolean / string     None / bool / str
@@ -44,7 +47,7 @@ export interface PyHashable {
 }
 
 /** A value a Python dict accepts as a key (hashable): str, int, float, bool, None, tuple, bytes (a Uint8Array),
- * and a PyHashable (a date or datetime: stage 0d's YAML loader makes them keys). */
+ * and a PyHashable (a date or datetime: the YAML loader makes them keys). */
 export type PyKey = string | number | bigint | boolean | null | PyFloat | PyTuple | Uint8Array | PyHashable;
 
 export type JsonValue = null | boolean | number | bigint | string | PyFloat | JsonValue[] | PyDict;
@@ -245,7 +248,7 @@ export function isBool(x: unknown): x is boolean {
 }
 
 /** bool(x) for the value model: None, False, a zero (0, 0.0, -0.0, 0n), "", and an empty list, tuple, dict or
- * bytes are false; everything else is true, a NaN included. `x or y` is `truthy(x) ? x : y`. Added in stage 1. */
+ * bytes are false; everything else is true, a NaN included. `x or y` is `truthy(x) ? x : y`. */
 export function truthy(x: unknown): boolean {
   if (x === null || x === undefined || x === false) return false;
   if (x === true) return true;

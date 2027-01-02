@@ -1,5 +1,8 @@
-// Argument-correctness scorer for evalup: a 1:1 port of score_args.py (docs/ts-port-handoff.md, stage 2b). The
-// Python module's docstring is the documentation (and its --help text); each function here names its Python twin.
+// Argument-correctness scorer for evalup: a 1:1 port of score_args.py; each function here names its Python twin. The
+// expectation kinds are in skills/generate/references/case-format.md (`args`), the call scope and the reserved words in
+// case-fields.md beside it ("Argument scope").
+// The scope defaults to `any` because a tool is often called twice with different arguments, and `all` would fail an
+// agent that did nothing wrong.
 //
 // Where the port differs in form, not in result:
 //   - check_call's (status, reason) pair and score_tool's (index, rows) pairs are arrays, Python's tuples only
@@ -288,7 +291,7 @@ export function main(argv: string[]): number {
   ap.addArgument("expect", { help: "case 'expect' object JSON" });
   const a = ap.parseArgs(argv);
   const calls = loadTrajectory(a["trajectory"] as string);
-  // `is not None`, not truthiness (see score_args.py).
+  // `is not None`, not truthiness: `args: []` must be named as a bad shape, not dropped and reported "unscored".
   const expectArgs = optionalMapping("expect.args", get(loadObject(a["expect"] as string), "args"));
 
   // Serialized once per call. `prefix[i]` is (how much of `captured` was captured strictly before call i, how many

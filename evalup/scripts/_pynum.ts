@@ -1,7 +1,10 @@
-// Python 3.11 number semantics for the TypeScript port (docs/ts-port-handoff.md §2, §3; stage 0b).
+// Python 3.11 number semantics for the TypeScript port.
 //
 // Every float Python prints, rounds or formats goes through here, so a TS run writes the bytes a Python run
-// writes. Proven against CPython 3.11.11 by tests-ts/pynum.test.ts (goldens from tests-ts/golden-gen/gen_pynum.py).
+// writes: round(2.5) is 2 and round(0.125, 2) is 0.12 (half to even, on the exact binary value), where Math.round
+// gives 3 and toFixed 0.13. Proven against CPython 3.11.11 by tests-ts/pynum.test.ts (goldens from
+// tests-ts/golden-gen/gen_pynum.py, which a larger --count and another --seed make a local fuzz, compared by
+// tests-ts/golden-gen/check.ts). Never compare against 3.12 or later: its sum() of floats is compensated.
 //
 // The int/float split. JavaScript has one number type; Python has two, and they print differently (`1` vs `1.0`).
 // The rule used across _pynum, _pyjson and _pystr:

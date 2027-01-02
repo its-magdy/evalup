@@ -432,7 +432,8 @@ export function grow(s: Suite, floor: number, sealed: number | null, renew = 0):
   let more = sealed === null ? 0 : Math.max(0, sealed - s.holdout);
   let generate = Math.max(0, more, Math.ceil((s.cases - 5 * s.holdout) / 4), floor - s.usable);
   if (generate > 0) [more, generate] = [Math.max(more, renew), Math.max(generate, renew)];
-  // generate §4 seals the larger of its own share of the suite after the addition and what is asked for.
+  // suite-sizing.md ("The holdout") seals the larger of its own share of the suite after the addition and what is
+  // asked for.
   const share = generate === 0 ? 0 : Math.max(0, Math.ceil((s.cases + generate) / 5) - s.holdout);
   return { generate, seal: Math.min(generate, Math.max(share, more)) };
 }

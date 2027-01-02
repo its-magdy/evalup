@@ -1,6 +1,19 @@
-// Statistical gate for evalup comparisons: a 1:1 port of stats.py (docs/ts-port-handoff.md, stage 2b-B). The Python
-// module's docstring is the documentation (the exact posterior keep rule, the noise floor, the looks bound, the
-// planning modes); each function here names its Python twin.
+// Statistical gate for evalup comparisons: a 1:1 port of stats.py; each function here names its Python twin. Why a
+// 0.95 bar, a noise floor, lost cases as broken and five looks is in skills/optimize/references/loop-discipline.md; why
+// one exact rule at every n, and what a keep claims, in docs/concepts.md ("Statistical honesty").
+//
+//   - Keep: P(p > 0.5) for p ~ Beta(1 + fixed, 1 + broken), in closed form. --alpha moves only the reported sign test
+//     and McNemar test (one binomial tail, read one-sided and two-sided) and the detectable effect, never the keep.
+//   - The detectable effect and the "cases you need" advice are normal-approximation planning figures, and the only
+//     ones.
+//   - The noise pair must cover every case the candidate CHANGED, or the floor was not measured where it moved and
+//     nothing keeps. Not every paired case: one infra drop on a case nobody changed would block every candidate.
+//   - --holdout-power plans before any look, by searching with keepDecision itself. A net gain that keeps with none
+//     broken need not keep with one: at 28 cases 4 fixed and 0 broken keep, 5 and 1 do not (#142).
+//   - What it does not do: cases are taken as independent, though those of one `template_id` are not
+//     (skills/generate/references/suite-sizing.md); there is one verdict per case and no per-layer gate, so a routing
+//     loss a tool gain cancels is not seen; nothing corrects for repeated looks, whose cost --candidate-looks only
+//     reports.
 //
 // Where the port differs in form, not in result:
 //   - A Python float is a JS number inside the arithmetic and is wrapped (asFloat/float) only where it reaches the
@@ -51,7 +64,11 @@ export const ATTRITION_WARN_FRACTION = 0.1;
 // The holdout keep bar (issue #36); 0.8 remains an explicit flag for exploratory loops only.
 export const DEFAULT_BAYES_THRESHOLD = 0.95;
 // Per-look false-keep rate for an UNCHANGED app at DEFAULT_BAYES_THRESHOLD or stricter, keyed by whether the noise
-// floor was applied (stats.py's comment says how it was simulated).
+// floor was applied. Simulated with this file's own functions: at 20,000 trials over 20 to 200 holdout cases, 10 to 30%
+// of them flaky, the maxima were 2.4% with the floor and 4.9% without. In the 3,000-trial cells of
+// tests-ts/scorers_b.test.ts (TestNoOpKeepRate) they were 2.9% and 5.3%, measured 2027-01-02, hence 3% and 6%; the
+// test itself asserts bounds only, never these figures. Flaky cases are drawn independently, on the
+// champion the noise pair measured: cases that flip together, or a champion kept since, can exceed both.
 export const PER_LOOK_FALSE_KEEP = { true: 0.03, false: 0.06 } as const;
 
 type Int = number | bigint;
@@ -613,7 +630,8 @@ export function main(argv: string[]): number {
   warnMixedScoring([baseline as string, candidate as string, ...(noiseFloorArg ?? [])]);
   const common = pySorted(keysWhere(base, cand, true));
   if (common.length === 0) die("no common case ids - runs not comparable (check dataset_version)");
-  // Attrition is REPORTED, never silently absorbed (stats.py says why).
+  // Attrition is REPORTED, never silently absorbed: the cases a pairing drops are no random sample, since one the
+  // candidate crashed on is filtered upstream as infra, which grades it on the cases it survived.
   const baseOnly = pySorted(keysWhere(base, cand, false));
   const candOnly = pySorted(keysWhere(cand, base, false));
   const sealed = sealedSince(candidate as string, baseOnly);
@@ -825,8 +843,8 @@ export function main(argv: string[]): number {
   }
 
   // The gate's own MDE text ends "treat a sub-MDE 'keep' as not proven, not as no effect" — and this tells the
-  // caller which runs those are (stats.py says why the other two guards miss this shape). Emitted BESIDE keep,
-  // never instead of it.
+  // caller which runs those are. The other two guards miss this shape: gate_note needs a sign test that is not
+  // significant (5 fixed, 0 broken is), and `advice` needs a no-keep. Emitted BESIDE keep, never instead of it.
   if (truthy(get(out, "keep")) && Math.abs(delta) < mde) {
     out.set(
       "sub_mde_keep",

@@ -1,12 +1,14 @@
-// Deterministic answer-content scorer for evalup: a 1:1 port of score_answer.py (docs/ts-port-handoff.md, stage
-// 2b). The Python module's docstring is the documentation (and its --help text); each function here names its
-// Python twin.
+// Deterministic answer-content scorer for evalup: a 1:1 port of score_answer.py; each function here names its Python
+// twin. What an entry means is in skills/generate/references/case-format.md (`answer`), `json_schema` in case-fields.md
+// beside it, and docs/concepts.md
+// ("How values are compared"). An entry with no verdict (an invalid or endless regex, a bool) is `unscorable`, never a
+// fail. A regex sees the answer in NFC but is itself never normalised: that would rewrite the author's own pattern.
 //
 // The regex sites, as in Python: FENCE_RE and FLAG_SUFFIX_RE are evalup's own, compiled once and matched unbounded;
-// a `/pattern/` entry is the user's, compiled and searched under runBounded in search_bounded, the one §3 site in
-// this file. A pattern _pyre refuses (`\N{NAME}`; docs/python-differences.md) is a PyReError and reads "invalid
-// regex"; validate_cases reports such an entry (unsupported_regex) and the runner refuses its plan, so a scored run
-// never meets one.
+// a `/pattern/` entry is the user's, compiled and searched under runBounded in search_bounded, the one user
+// pattern in this file. A pattern _pyre refuses (`\N{NAME}`; docs/python-differences.md) is a PyReError and reads
+// "invalid regex"; validate_cases reports such an entry (unsupported_regex) and the runner refuses its plan, so a
+// scored run never meets one.
 //
 // Where the port differs in form, not in result:
 //   - parse_json_answer's (parsed, note, error) triple is an array; a parsed JSON `null` is told from a failure by
@@ -140,7 +142,7 @@ function validateSchema(value: JsonValue, schema: PyDict<JsonValue>, path = "$")
     };
     if (!allowed.some((x) => typeOk(x))) return [`${path}: expected type ${pyStr(t)}, ` + `got ${pyTypeName(value)}`];
   }
-  // Membership is matched on type as well as value (see score_answer.py).
+  // Membership is matched on type as well as value: in Python True == 1, so `true` would satisfy an enum of [1].
   if (
     schema.has("enum") &&
     !(schema.get("enum") as JsonValue[]).some((v) => pyEq(nfc(v), value) && isBool(v) === isBool(value))
@@ -203,7 +205,7 @@ function unsupportedKeywords(schema: PyDict<JsonValue>, acc: Set<string>): void 
   if (isDict(items)) unsupportedKeywords(items, acc);
 }
 
-// Said in the OUTPUT, not only in the docstring: the normalization is asymmetric on this path.
+// Said in the OUTPUT, not only in a comment: the normalization is asymmetric on this path.
 const REGEX_NFC_NOTE =
   "the answer was NFC-normalized before matching; the pattern " +
   "was not (normalizing regex source could change what a " +
@@ -360,7 +362,8 @@ export function main(argv: string[]): number {
     dumps(
       pyDict<JsonValue>({
         layer: "answer",
-        // A "pass" carrying unscorable checks is flagged rather than downgraded (see score_answer.py).
+        // A "pass" carrying unscorable checks is a pass on the checks that ran. It is flagged, not downgraded:
+        // consumers key on the verdict, so "unscored" would re-score every existing dataset.
         verdict,
         partially_unscored: verdict === "pass" && unscorable > 0,
         checks,

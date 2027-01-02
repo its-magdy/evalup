@@ -1,12 +1,24 @@
-// Cost and latency for evalup runs, and the paired diff: a 1:1 port of score_cost.py (docs/ts-port-handoff.md,
-// stage 2b-B). The Python module's docstring is the documentation (the declared price table, which runs can be
-// priced, the holdout seal, the three exact tests and the bootstrap it declines); each function here names its
-// Python twin.
+// Cost and latency for evalup runs, and the paired diff: a 1:1 port of score_cost.py; each function here names its
+// Python twin. Which runs can be priced, and how, is docs/runner-contract.md §5.7; how to read the output is
+// skills/analyze/references/history-and-cost.md, "Cost". The output states its own limits
+// (`declared_limits`) and the bootstrap it declines (`declined`), since a number copied into a report leaves the code
+// behind.
+//
+// What is left out on purpose:
+//   - A verdict on cost: stats.ts owns the only one, and no one has set a budget. Dollars per net fixed case needs its
+//     pairing, so it is not computed here either; `by_verdict_change` shows what the extra spend bought.
+//   - A price table. Prices change with no sign reaching this repository, a negotiated or self-hosted rate makes the
+//     list price wrong, and a table nobody looks at is one nobody dates. It is not in plan.json: the runner prices
+//     nothing.
+//   - A dollar figure when one model has no price: a partial total reads exactly like a cheap run.
+//   - The sealed cases, but for cost.holdout_aggregate: ids come from results.json, which holds no sealed row, `cases/`
+//     is indexed by them and never listed, and the verdicts file made for stats, which has the sealed ids, is not read.
 //
 // Where the port differs in form, not in result:
 //   - Every token count, pico-USD figure and integer-millisecond latency is a bigint: Python's ints are unbounded
-//     and the docstring's point is that cost is exact integer arithmetic until rendered. A count reaches the output
-//     as a number when it fits in 2^53 − 1 (_pyjson's value model).
+//     and cost is exact integer arithmetic until rendered: with float prices two runs of the same tokens could differ
+//     in the last bits, and their difference would not be zero. A count reaches the output as a number when it fits
+//     in 2^53 − 1 (_pyjson's value model).
 //   - Decimal(str(raw)) * 10**6 is _pynum.decimalScaled.
 //   - A Python traceback (a NaN or infinite price, a decimal.Overflow) is an uncaught error here: exit 1 both
 //     ways, with Bun's message on stderr instead of the traceback.
@@ -79,14 +91,16 @@ export const TRAJECTORY = "trajectory.json";
 export const PRICE_SCHEMA = "evalup/price-table/1";
 // #105: optional per model, both or neither.
 export const CACHE_PRICE_FIELDS = ["cache_read_per_mtok", "cache_write_per_mtok"] as const;
-// The trajectory's per-call cache keys (normalize_trace.py CACHE_ATTRS), present only when the trace reported them.
+// The trajectory's per-call cache keys (normalize_trace.ts CACHE_ATTRS), present only when the trace reported them.
 export const CACHE_USAGE_KEYS = ["cache_read_input_tokens", "cache_write_input_tokens"] as const;
 // What a call with no gen_ai.request.model is reported, and priced, under.
 export const ABSENT_MODEL = "<model attribute absent>";
 // Prices are per MILLION tokens, so pico-USD per token is p * 1e6.
 export const PICO_PER_USD = 10n ** 12n;
 export const PICO_PER_TOKEN_SCALE = 6; // 10 ** 6, as a power of ten
-// The DP's state cap (score_cost.py says how it was measured).
+// The DP's cap, on its distinct sums and not on the cases, since those are what its time follows: 200 near-equal
+// latencies are cheap, 25 very different costs are not. Measured on the Python: 130k states 0.3 s, 520k 7.4 s, 1.19M
+// 19 s. Past it the test is declined, and no approximation stands in for it.
 export const MAX_EXACT_STATES = 1_000_000;
 // Journal-style lists are truncated, not summarized away.
 export const MAX_REPORTED = 40;
@@ -222,7 +236,8 @@ export function loadPrices(path: string): Prices {
       die(`price table: models.${model} must be an object with ` + "input_per_mtok and output_per_mtok");
     }
     const rate: (bigint | null)[] = ["input_per_mtok", "output_per_mtok"].map((f) => picoPerToken(f, model, get(entry, f)));
-    // #105: the two cache tiers are optional, and come as a PAIR (score_cost.py says why one alone is refused).
+    // #105: the two cache tiers are optional, and come as a PAIR: one alone would leave the other count priced at a
+    // rate nobody declared.
     const present = CACHE_PRICE_FIELDS.filter((f) => entry.has(f));
     if (present.length === 1) {
       const missing = CACHE_PRICE_FIELDS.find((f) => !present.includes(f)) as string;

@@ -1,6 +1,6 @@
 // _pyhttp.ts -- what `urllib.request.urlopen` and `http.client` do for evalup, on node:net / node:tls.
 //
-// A shared module of the TypeScript port (stage 3, lane B), with no .py twin: run_cases.send_http and
+// A shared module of the TypeScript port, with no .py twin: run_cases.send_http and
 // _jaeger.fetch call CPython 3.11's urllib, and this file is that urllib, ported from the 3.11.18 sources, in the
 // parts evalup reaches. Bun's node:http is not used (decided 2026-12-10): its llhttp parser is strict where
 // http.client is lenient, and twelve malformed replies changed the outcome kind (a Python 200 became an infra
@@ -20,8 +20,8 @@
 //      HTTPDefaultErrorHandler, UnknownHandler), then urlopen.
 //
 // Every network function is async (Bun has no blocking socket); names, order and control flow are otherwise
-// Python's. Allowed differences (docs/ts-port-handoff.md §4): the User-Agent is `evalup/<version>` (item 4), and
-// library text inside a message (DNS, TLS, an errno this module has no strerror for) is Bun's (item 3). Not
+// Python's. Allowed differences (docs/python-differences.md): the User-Agent is `evalup/<version>` (item 5), and
+// library text inside a message (DNS, TLS, an errno this module has no strerror for) is Bun's (item 2). Not
 // ported, and named where they would be: macOS / Windows system proxy settings (urllib reads them only when no
 // *_proxy variable is set), FileHandler, FTPHandler and DataHandler (no evalup URL reaches them: run_cases
 // allow-lists http(s), _jaeger refuses any other scheme, and a redirect stays on its request's scheme), IDNA
@@ -338,7 +338,8 @@ function splitnetloc(url: string, start = 0): [string, string] {
 
 function checknetloc(netloc: string): void {
   if (!netloc || isAsciiStr(netloc)) return;
-  // Characters like U+2100 that expand to 'a/c' under NFKC (IDNA's normalization). ICU's tables here (§4.5).
+  // Characters like U+2100 that expand to 'a/c' under NFKC (IDNA's normalization). ICU's tables here
+  // (docs/python-differences.md, item 7).
   const n = netloc.replaceAll("@", "").replaceAll(":", "").replaceAll("#", "").replaceAll("?", "");
   const netloc2 = n.normalize("NFKC");
   if (n === netloc2) return;
@@ -1097,7 +1098,7 @@ export class SSLZeroReturnError extends SSLError {
 }
 
 // How Python 3.11 (OpenSSL 3.5) names a fatal alert the server sends in the clear during the handshake,
-// measured for every description 0-255 (.handoff/alertgold.py); any other is "[SSL] unknown error".
+// measured for every description 0-255; any other is "[SSL] unknown error".
 const FATAL_ALERT: Record<number, string> = {
   10: "[SSL: SSLV3_ALERT_UNEXPECTED_MESSAGE] ssl/tls alert unexpected message",
   20: "[SSL: SSLV3_ALERT_BAD_RECORD_MAC] ssl/tls alert bad record mac",
@@ -1338,7 +1339,7 @@ class SocketFile {
   }
 
   /** read(n): n bytes, fewer only at EOF; read() or read(-1): everything to EOF. As io.BufferedReader.read:
-   * n < -1 is ValueError (uncaught by urllib's callers: exit 1, §4.11), reached by a negative chunk size; and on
+   * n < -1 is ValueError (uncaught by urllib's callers: exit 1), reached by a negative chunk size; and on
    * macOS a plain socket's recv() of more than INT_MAX bytes is OSError EINVAL (Linux reads on; TLS's
    * SSL_read_ex has no such limit), which 3.11.18's chunked _safe_read reaches only once more than 2 GiB of a
    * body has arrived. 3.11.14's _safe_read passed a declared size here whole, so a hostile Content-Length also
@@ -2316,7 +2317,7 @@ function doRequest(request: Request): Request {
     selHost = splithost(sel)[0] as string;
   }
   if (!request.hasHeader("Host")) request.addUnredirectedHeader("Host", selHost);
-  // OpenerDirector.addheaders: the User-Agent (docs/ts-port-handoff.md §4 item 4).
+  // OpenerDirector.addheaders: the User-Agent (docs/python-differences.md, item 5).
   for (const [name, value] of [["User-agent", `evalup/${HARNESS_VERSION}`]] as const) {
     if (!request.hasHeader(capitalize(name))) request.addUnredirectedHeader(capitalize(name), value);
   }

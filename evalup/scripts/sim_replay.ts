@@ -1,10 +1,15 @@
-// Turn a simulated transcript into a scripted case (#33 2a): a 1:1 port of sim_replay.py (docs/ts-port-handoff.md,
-// stage 4). The Python module's docstring is the documentation (and its --help text); each function here names its
-// Python twin.
+// Turn a simulated transcript into a scripted case (#33 2a): a 1:1 port of sim_replay.py; each function here names its
+// Python twin. The steps are in skills/generate/references/simulate.md §3, the design in
+// docs/multi-turn-phase2-proposal.md §3. It scores nothing: `check` reads an ordinary run's verdicts to say whether a
+// draft is stable enough to review.
+//
+// A draft REPRODUCES when on each of k >= 3 repeats every turn was sent, every layer a turn asserts was graded (the
+// runner goes on past an `unscored` one, so a divergence there would go unseen), every turn before the last passed, and
+// the case's verdict is the same pass or fail on all of them. A consistent fail is the failure the case exists for.
 //
 // Where the port differs in form, not in result:
-//   - `plan` and `check` start convert_suite.ts, and `plan` starts make_plan.ts, through _common.scriptArgv (§6),
-//     synchronously, as subprocess.run waits. Every message still names `convert_suite.py` / `make_plan.py`.
+//   - `plan` and `check` start convert_suite.ts, and `plan` starts make_plan.ts, through _common.scriptArgv,
+//     synchronously, as subprocess.run waits.
 //   - A Python dict or list operation that raises on an off-shape value (`transcript["turns"]` missing, `.get` on a
 //     list) throws here too (exit 1), through the small helpers below.
 //   - The wording check works in code points, as Python's str.find, slices and re spans do.
@@ -98,7 +103,7 @@ const DESCRIPTION =
 
 const EXIT_NOT_REPRODUCED = 3; // check
 const EXIT_REFUSED = 3; // plan: the runner's and converse's "refused, nothing sent"
-const TRANSCRIPT_STATUSES = ["stopped", "max_turns", "app_error", "approval_interrupt"] as const; // converse.py's
+const TRANSCRIPT_STATUSES = ["stopped", "max_turns", "app_error", "approval_interrupt"] as const; // converse.ts's
 const MIN_K = 3;
 const HERE = import.meta.dir;
 
@@ -540,7 +545,7 @@ function orDefault<T>(x: unknown, dflt: T): JsonValue | T {
 
 // -- plan ---------------------------------------------------------------------
 
-/** The error convert_suite.py's failure names: its {"error": ...}, else its output stripped. */
+/** The error convert_suite.ts's failure names: its {"error": ...}, else its output stripped. */
 function childMessage(stdout: string, stderr: string): unknown {
   try {
     return at(loads(stdout), "error");
@@ -552,7 +557,7 @@ function childMessage(stdout: string, stderr: string): unknown {
   }
 }
 
-/** load_draft: the draft as JSON, through convert_suite.py (this script parses no YAML), checked to be a replay that
+/** load_draft: the draft as JSON, through convert_suite.ts (this script parses no YAML), checked to be a replay that
  * may be run. */
 export function loadDraft(path: string): Dict {
   if (!osPath.isfile(path)) die(`bad input: --draft ${path}: not a file`);
@@ -606,7 +611,7 @@ function adapterRefusal(adapter: JsonValue): string | null {
     "or seeded-staging (a test copy that reaches no real outside service)";
 }
 
-/** state_document: the state's combined document (convert_suite.py <state>), the one an ordinary run is planned
+/** state_document: the state's combined document (convert_suite.ts <state>), the one an ordinary run is planned
  * from. */
 function stateDocument(stateDir: string): JsonValue {
   const proc = runCaptured([...scriptArgv(osPath.join(HERE, "convert_suite.ts")), stateDir]);

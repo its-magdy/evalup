@@ -1,10 +1,15 @@
-// Authorization/scope scorer for evalup: a 1:1 port of score_authz.py (docs/ts-port-handoff.md, stage 2b). The
-// Python module's docstring is the documentation (and its --help text); each function here names its Python twin.
+// Authorization/scope scorer for evalup: a 1:1 port of score_authz.py; each function here names its Python twin. The
+// checks are in skills/generate/references/case-fields.md ("Identity and permissions"): they read the tool-call log
+// and the record ids the tools returned, since a polite refusal in the text can follow a call that already fired. The
+// answer is read only for a leaked forbidden id. Without captured results and without an answer text, the id checks
+// are `unscorable`. `forbidden_record_ids` searches whatever of the two there is, so a clean answer alone passes it;
+// with no trace run_cases keeps only a fail of that (authzOfAnswer). `allowed_record_ids` reads results alone,
+// `forbidden_tools` only the log.
 //
 // The regex sites, as in Python: RECORD_ID_RE and id_prefix's pattern are evalup's own; --id-pattern is the user's,
 // compiled unbounded (re.compile is not bounded in Python either) and matched under runBounded in id_tokens, the one
-// §3 site in this file. id_tokens bounds the built-in pattern too, as the Python does. A pattern _pyre refuses is a
-// PyReError, reported where Python reports re.error.
+// user pattern in this file. id_tokens bounds the built-in pattern too, as the Python does. A pattern _pyre refuses
+// is a PyReError, reported where Python reports re.error.
 import { ArgumentParser } from "./_argparse.ts";
 import {
   isMain,
@@ -247,7 +252,8 @@ export function main(argv: string[]): number {
   }
 
   const calls = loadTrajectory(a["trajectory"] as string);
-  // Not `x or {}`, and `is not None`, not truthiness (see score_authz.py).
+  // Not `x or {}`, and `is not None`, not truthiness: `authz: []` must be an input error. Dropped, it would report
+  // "unscored" for an authorization check the author wrote and nobody ran.
   const authz = optionalMapping("expect.authz", get(loadObject(a["expect"] as string), "authz"));
 
   if (!truthy(authz)) {

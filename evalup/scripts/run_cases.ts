@@ -1,6 +1,6 @@
-// Execution engine for evalup: run one resolved plan against the app. A 1:1 port of run_cases.py
-// (docs/ts-port-handoff.md, stage 3). The Python module's docstring is the documentation (and docs/runner-contract.md
-// the spec); each function here names its Python twin.
+// Execution engine for evalup: run one resolved plan against the app. A 1:1 port of run_cases.py;
+// each function here names its Python twin. docs/runner-contract.md is the spec, and a section marker below (SS2, SS4)
+// is one of its sections.
 //
 // Where the port differs in form, not in result:
 //   - Bun has no blocking network or pipe I/O, so every function that reaches the app, a scorer, a trace store or a
@@ -8,7 +8,7 @@
 //     concurrently that ran serially.
 //   - The scorers are started as Python starts them, one subprocess each with the same arguments and timeout, through
 //     _common.scriptArgv on the `.ts` twin of the `.py` name the plan's scripts_dir is checked for (REQUIRED_SCORERS
-//     keeps Python's names, and so does every message).
+//     keeps Python's names, and so do the verdict rows).
 //   - A Python dict or list operation that raises on an off-shape value (`.get` on a list, `x["k"]` missing) throws
 //     the same Python exception here (exit 1 with main's "internal error" payload), through the helpers below.
 import { dlopen, FFIType, ptr } from "bun:ffi";
@@ -303,7 +303,7 @@ function unknownKeys(d: PyDict<unknown, PyKey>, allowed: readonly string[]): str
 export const RUNNER_VERSION = 1;
 export const PLAN_VERSION = 1;
 
-// SS11 (see the Python).
+// SS11. A red suite exits 0: gating is gate.ts's. 6 names a run that looks finished without its required outputs.
 export const EXIT_OK = 0;
 export const EXIT_INTERNAL = 1;
 export const EXIT_INPUT = 2;
@@ -682,7 +682,7 @@ export function validateCasesBlock(plan: Dict): void {
       badInput(`cases[${index}] has a split that is not a list of ${SPLITS.join(", ")}: it may have been meant as a ` +
         "holdout or canary case, so nothing is run -- fix the split and convert again (evalup validate-cases names it)");
     }
-    // No Python twin (stage 5-C): a check the Python scored must not read "invalid regex" here. The entry itself
+    // No Python twin: a check the Python scored must not read "invalid regex" here. The entry itself
     // is not printed: it may be a sealed case's.
     const refused = refusedRegexEntries(case_);
     if (refused.length > 0) {
@@ -791,7 +791,7 @@ export function validateAdapterBlock(plan: Dict, refuseKeys = false): void {
 
   validateRateLimit(get(invocation, "rate_limit"));
 
-  // No Python twin (stage 5-C): result_pattern using a construct CPython compiles and the engine refuses would
+  // No Python twin: result_pattern using a construct CPython compiles and the engine refuses would
   // leave every case's result unread where the Python read it.
   const resultPattern = get(invocation, "result_pattern");
   if (isStr(resultPattern)) {
@@ -1833,7 +1833,7 @@ let SIGINT_AT_ENTRY = false;
 /** From here a SIGINT is the runner's KeyboardInterrupt (Python's default_int_handler), unless ignored at start. Not
  * before the plan is read: `--plan -` reads stdin synchronously, which a listener could not cut short, and until
  * then nothing is written and nothing started -- Bun's default ends the process by SIGINT there, as Python's
- * KeyboardInterrupt did (its traceback aside, §4.11). */
+ * KeyboardInterrupt did (its traceback aside). */
 function sigintFromHere(): void {
   if (SIGINT_AT_ENTRY) listenForSigint();
 }
@@ -1887,7 +1887,7 @@ export function unscored(name: string, reason: unknown): Obj {
   return new PyDict<unknown>([["layer", name], ["verdict", UNSCORED], ["reason", reason]]);
 }
 
-/** shape_actual: SS5.3's file for score_execution.py. */
+/** shape_actual: SS5.3's file for score_execution.ts. */
 export function shapeActual(value: unknown): Obj {
   if (Array.isArray(value)) return new PyDict<unknown>([["rows", value]]);
   return new PyDict<unknown>([["scalar", value]]);
@@ -5084,7 +5084,7 @@ export class Runner {
     if (this.k > 1) atomicWriteJsonl(osPath.join(this.out, "repeats.jsonl"), this.repeatRows()[0]);
   }
 
-  /** repeat_rows: SS5.5's input to reduce_repeats.py, and what had to be left out. */
+  /** repeat_rows: SS5.5's input to reduce_repeats.ts, and what had to be left out. */
   repeatRows(): [Obj[], Obj[]] {
     const rows: Obj[] = [];
     const excluded: Obj[] = [];
@@ -5408,7 +5408,7 @@ export class Runner {
     this.scoreComparison();
   }
 
-  /** score_routing_run: SS5.2, score_routing.py over all cases at once. */
+  /** score_routing_run: SS5.2, score_routing.ts over all cases at once. */
   scoreRoutingRun(): void {
     if (this.routingRows.length === 0) return;
     const results = osPath.join(this.out, "routing_results.jsonl");
@@ -6576,7 +6576,7 @@ export function tracedMessages(stateDir: string, runId: string): number | null {
   return sent;
 }
 
-/** usable_trajectory: a trajectory.json score_cost.py would price. */
+/** usable_trajectory: a trajectory.json score_cost.ts would price. */
 export function usableTrajectory(path: string): boolean {
   let doc: JsonValue;
   try {

@@ -1,6 +1,6 @@
 // evalup's regex engine: Python `re` for str patterns, in TypeScript, with a wall clock inside the match loop.
 //
-// Why it exists (docs/ts-port-handoff.md §1.1, §3): a native RegExp gives a silent wrong "no match" on a runaway
+// Why it exists: a native RegExp gives a silent wrong "no match" on a runaway
 // pattern, cannot be interrupted, and differs from Python on `$`, `\Z`, `\w \d \s \b`, captures in loops and
 // unset backreferences. Every user pattern, and every pattern of evalup's own, is compiled and matched here.
 //
@@ -20,8 +20,8 @@
 // --- Refused; each throws PyReUnsupportedError, a PyReError (refusedConstruct names it) ---
 //   `\N{NAME}`: needs the Unicode name table. validate_cases rejects a case entry using it and the runner refuses
 //       the plan (docs/python-differences.md). Possessive quantifiers `*+ ++ ?+ {m,n}+` and atomic groups `(?>...)`
-//       are built, as 3.11 has them (stage 5-C; refused before it, and a must_not_contain check using one read
-//       "invalid regex" where Python failed the case).
+//       are built, as 3.11 has them: refused, a must_not_contain check using one would read "invalid regex" where
+//       Python failed the case.
 //   Not refused, because CPython already refuses them and the message is CPython's: a global flag not at the
 //       start (3.11's error; 3.9 warned), inline `(?L)`, variable-width lookbehind. `flags=LOCALE` is a
 //       ReValueError, as in Python.

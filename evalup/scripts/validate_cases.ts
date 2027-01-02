@@ -1,13 +1,19 @@
-// Suite-level linter for eval cases: a 1:1 port of validate_cases.py (docs/ts-port-handoff.md, stage 2b-D). The
-// Python module's docstring is the documentation (input format, what counts as graded, ERROR vs WARN, schema
-// versions, rubric files, business rules and their bindings); each function here names its Python twin.
+// Suite-level linter for eval cases: a 1:1 port of validate_cases.py; each function here names its Python
+// twin. It looks for what makes a suite lie: cases that cannot fail, and numbers nothing backs.
+//
+//   - Error against warning, and what a case must assert: skills/generate/references/case-format.md ("Validation").
+//     Schema versions, and business rules with their bindings: CONTRIBUTING.md.
+//   - It takes JSON, never YAML: a partial YAML parser misreads a construct it does not know instead of failing, and a
+//     linter that reads another case than the runner does is worse than none. convert_suite.ts converts for both.
+//   - A layer counts as graded only while the profile enables it, so --capabilities is required, or --no-capabilities,
+//     which says so and is refused under --strict: made optional, the most expensive check here would default to off.
 //
 // Where Python and TypeScript differ in a way a reader could trip on:
 //   - Python sets of strings are JavaScript Sets; a set that is printed is sorted first, as the Python sorts it.
 //   - `x in y` on a value whose type the Python does not check is pyIn: a list's items, a dict's keys, a str's
 //     substrings, and a TypeError otherwise, as Python raises (an uncaught exception, exit 1, in both).
 //   - The one user pattern matched here (check_echo_assertions' /regex/ entry) is matched by _pyre under runBounded,
-//     and a pattern _pyre refuses lands where Python's re.error does (§3). A business rule's `self_test` (no Python
+//     and a pattern _pyre refuses lands where Python's re.error does. A business rule's `self_test` (no Python
 //     twin) matches nothing itself: score_answer.checkReply does.
 import { readFileSync } from "node:fs";
 
@@ -104,7 +110,8 @@ export const TEST_TYPES = ["MFT", "INV", "DIR"] as const;
 // exclusive with all three -- that exclusivity is what the seal rests on, so it is checked, not assumed.
 export { SPLITS, isSealed };
 
-// expect key -> the capability layer that grades it. `http` is deliberately absent; see the module docstring.
+// expect key -> the capability layer that grades it. `http` is deliberately absent: a status says the
+// request arrived, not that the app did the right thing.
 export const LAYER_OF_EXPECT: PyDict<string> = pyDict<string>({
   route: "routing",
   route_acceptable: "routing",
@@ -115,8 +122,10 @@ export const LAYER_OF_EXPECT: PyDict<string> = pyDict<string>({
   answer: "answer_quality",
   format: "answer_quality",
 });
-// `state` is NOT in the map above, deliberately (validate_cases.py says why). Reserved expect keys: present in
-// case-format.md, scored by nothing. The value is the sentence the per-case WARN explains itself with.
+// `state` is NOT in the map above, deliberately: no scorer reads it, so a state-only case would count as
+// graded and then pass on its http row alone. Reserved expect keys: listed in
+// skills/generate/references/case-fields.md ("Reserved: scored by nothing"). The value is the sentence the per-case
+// WARN explains itself with.
 export const RESERVED_EXPECT: PyDict<string> = pyDict<string>({
   state:
     "no state-diff scorer exists in the harness; evalup run-cases " +
@@ -129,7 +138,8 @@ export const LAYERS = ["routing", "tool_selection", "trajectory", "execution", "
 // A review stamped by the thing that generated the case. Anchored: a human reviewer named "Generosa" is not a
 // machine.
 export const MACHINE_REVIEWER = compile(String.raw`^(generate|generate-review|test-generator|auto|machine)`, IGNORECASE);
-// Who may confirm a business rule: a person, by name (validate_cases.py says why, #100 included).
+// Who may confirm a business rule: a person, by name. Stricter than MACHINE_REVIEWER: an agent's or a
+// model's own name is refused, and so is an answer a delegate relayed, since the person named said nothing (#100).
 export const MACHINE_CONFIRMER = compile(
   String.raw`(?<![a-z0-9])(anthropic|discover|evalup|assistant|agent|ai|llm|` +
     String.raw`model|openai|copilot|bot|generated?|` +
@@ -157,7 +167,7 @@ export const SOURCE_DERIVED = compile(
   IGNORECASE,
 );
 
-// The id shape score_authz.py's default recognizer can scope by; kept in sync with RECORD_ID_RE / id_prefix()
+// The id shape score_authz.ts's default recognizer can scope by; kept in sync with RECORD_ID_RE / id_prefix()
 // there.
 export const ID_SHAPED = compile(String.raw`[A-Za-z]{1,8}[-_]`);
 
@@ -379,7 +389,7 @@ export function loadMatrix(path: string | null): Dict | null {
     die(`bad input: ${path}: ${e.message}`);
   }
   if (!isDict(doc)) die(`${path}: expected a JSON object (a capability_matrix), got ` + `${pyTypeName(doc)}`);
-  // PRESENCE, not truthiness (validate_cases.py says why).
+  // PRESENCE, not truthiness: for an EMPTY matrix, the profile's other keys must not be read as one.
   if (doc.has("capability_matrix")) doc = mapping(get(doc, "capability_matrix"));
   return doc;
 }
@@ -543,7 +553,7 @@ export function checkExpectShapes(rep: Reporter, caseId: CaseId, expect: Dict): 
   }
 }
 
-/** check_authz: an allowlist of ids score_authz.py's default recognizer cannot scope by. */
+/** check_authz: an allowlist of ids score_authz.ts's default recognizer cannot scope by. */
 export function checkAuthz(rep: Reporter, caseId: CaseId, expect: Dict): void {
   const authz = mapping(get(expect, "authz"));
   const allowed = get(authz, "allowed_record_ids");
@@ -850,7 +860,7 @@ export function checkAnswerEntries(rep: Reporter, caseId: CaseId, expect: Dict, 
           rep.warn(caseId, "regex_flag_suffix",
             flagSuffixAdvice(`expect.answer.${field}[${i}] (${sealed ? withheld(entry) : pyRepr(entry)})`));
         }
-        // No Python twin (stage 5-C): a construct CPython's re compiles and evalup's engine refuses.
+        // No Python twin: a construct CPython's re compiles and evalup's engine refuses.
         const construct = entryRefused(entry);
         if (construct !== null) {
           rep.error(caseId, "unsupported_regex",
@@ -1428,7 +1438,8 @@ export function checkCase(
     }
   }
 
-  // The template pair: the check is on the KEY's presence, not on its truthiness (validate_cases.py says why).
+  // The template pair: the check is on the KEY's presence, not on its truthiness: absent means nobody
+  // decided, `null` that the author did.
   const templateId = get(case_, "template_id");
   const params = get(case_, "instantiation_params");
   const hasParams = truthy(params) && isDict(params);
@@ -1636,7 +1647,7 @@ export function checkLabelFixes(rep: Report, allIds: Set<string>, manifest: Dict
     rep.error(null, "label_fix_invalid", "dataset.yaml label_fixes must be a list of entries, got " + `${pyTypeName(fixes)}`);
     return [];
   }
-  // make_plan.py's own reading: `version:` is the older name.
+  // make_plan.ts's own reading: `version:` is the older name.
   const version = get(manifest, "dataset_version", get(manifest, "version"));
   const openFixes: Dict[] = [];
   fixes.forEach((fix, i) => {
@@ -2586,7 +2597,7 @@ export function checkTraceability(rep: Report, cases: readonly Dict[], profile: 
     unconfirmed: items(ruleRows)
       .filter(([, row]) => (row as Dict).get("status") !== "confirmed")
       .map(([rid]) => rid),
-    // `gating: false` cases on an unconfirmed rule: they close no gate, but gate.py --min-pass-rate counts every
+    // `gating: false` cases on an unconfirmed rule: they close no gate, but gate.ts --min-pass-rate counts every
     // scored non-canary case.
     unconfirmed_non_gating: sortedStrs(nonGating),
     contradictions: ruleList
@@ -3206,7 +3217,7 @@ export function main(argv: string[]): number {
   if (profileFlag) {
     profile = loadJsonObject(profileFlag, "the profile");
     if (profile.has("cases") && isDict(get(profile, "profile"))) {
-      // convert_suite.py's combined document carries the profile's keys under `profile`.
+      // convert_suite.ts's combined document carries the profile's keys under `profile`.
       profile = profile.get("profile") as Dict;
     }
     checkSchemaVersion(rep, profile, "profile");
@@ -3226,7 +3237,7 @@ export function main(argv: string[]): number {
   if (adapterFlag) {
     let adapter = loadJsonObject(adapterFlag, "the adapter");
     if (adapter.has("cases") && isDict(get(adapter, "adapter"))) {
-      // convert_suite.py's combined document (#125), read as --profile reads it.
+      // convert_suite.ts's combined document (#125), read as --profile reads it.
       adapter = adapter.get("adapter") as Dict;
     } else if (adapter.has("cases") && !ADAPTER_OWN_KEYS.some((key) => adapter.has(key))) {
       // A suite with no adapter in it: refused.
