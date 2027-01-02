@@ -451,7 +451,7 @@ describe("picoPerToken", () => {
       };
       for (const price of ["NaN", "Infinity", "-inf", "1e999999999", "3e-6", "1_000", "1,5", "1.2.3", "", ".", "-", "+-1", "\u0661", "0x10"]) {
         expect(refusal(price)).toContain("price table: m-1.output_per_mtok: ");
-        expect(refusal(price)).toContain('is not a plain decimal number such as "0.25"');
+        expect(refusal(price)).toContain('is not a plain decimal number such as "0.25" (USD per million tokens)');
       }
       for (const price of ["-1", "-0.000001", "-0.0000001"]) expect(refusal(price)).toContain("price table: m-1.output_per_mtok must be >= 0");
       for (const price of ["0.0000025", "1000000000000000000000000000.0000001"]) expect(refusal(price)).toContain("more than six decimal places");

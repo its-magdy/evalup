@@ -138,7 +138,10 @@ replace it: the cookie jar was the first. What an earlier release wrote must
 still read, hash and score the same: the sealed holdout, replay checks,
 `plan_sha256` and the history series key are hashes over what was
 `json.dumps` output, and a change that moves a verdict needs a
-`scoring_version` bump. So replace a module as a change of its own, compare
+`scoring_version` bump. (The one exception so far: a `converse` conversation
+left open across an upgrade may be refused, with a message, before anything is
+sent.) stdout and the exit codes stay stable too: skills and CI read them, so a
+change there is deliberate and in the CHANGELOG. So replace a module as a change of its own, compare
 old and new on many inputs, and explain every difference. Until its turn
 comes, each CLI reads and writes through evalup's own modules, never
 straight through JavaScript's: JSON through `_pyjson` (no `JSON.parse` or

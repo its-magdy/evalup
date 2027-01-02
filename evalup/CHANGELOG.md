@@ -1309,6 +1309,8 @@ says when a release bumps it.
     counts anything. `evalup converse abandon --dir` it and start the scenario
     again, or finish it with the older version. `converse` now keeps the cookies in
     `simulation/state.json` (mode 0600), no longer in `simulation/cookies.lwp`.
+    Do not go back to an older version with a conversation open: it finds no
+    cookies there and starts a new session without saying so.
 - **A price `score-cost` cannot read is exit 2, naming the field** (part of
   #326). `"NaN"`, `"Infinity"` and `"1e999999999"` in `prices.json` ended it with
   a stack trace. A price is now a plain decimal string such as `"0.25"`: one

@@ -142,7 +142,7 @@ export function picoPerToken(field: string, model: string, raw: unknown): bigint
   const unsigned = text.startsWith("-") || text.startsWith("+") ? text.slice(1) : text;
   const [whole = "", places = "", ...rest] = unsigned.split(".");
   if (rest.length > 0 || whole + places === "" || ![...whole, ...places].every((c) => c >= "0" && c <= "9")) {
-    die(`price table: ${model}.${field}: ${pyRepr(raw)} is not a plain decimal number such as "0.25"`);
+    die(`price table: ${model}.${field}: ${pyRepr(raw)} is not a plain decimal number such as "0.25" (USD per million tokens)`);
   }
   const value = BigInt(whole + places.slice(0, PICO_PER_TOKEN_SCALE).padEnd(PICO_PER_TOKEN_SCALE, "0"));
   const finer = BigInt(places.slice(PICO_PER_TOKEN_SCALE)) !== 0n; // BigInt("") is 0
