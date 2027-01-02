@@ -60,6 +60,7 @@ const reports = (): string[] => {
   const dir = join(state, "reports");
   return existsSync(dir) ? readdirSync(dir).filter((n) => !n.startsWith(".") && n !== "baseline.json") : [];
 };
+const plans = (): string[] => readdirSync(join(state, "work")).filter((n) => n.startsWith("plan"));
 const jsonAt = (text: string): PyDict => loads(text.slice(text.indexOf("\n{") + 1).trim()) as PyDict;
 
 beforeEach(async () => {
@@ -159,7 +160,7 @@ describe("evalup run: what stops it before any app call", () => {
     for (const e of errors.filter((f) => f.get("severity") === "ERROR")) expect(r.stdout).toContain(`ERROR ${String(e.get("code"))} (`);
     expect(r.stdout).toContain("c-0001, c-0002");
     expect(r.stdout).toContain("NOTHING WAS RUN");
-    expect([seen, reports(), existsSync(join(state, "work", "plan.json"))]).toEqual([[], [], false]);
+    expect([seen, reports(), plans()]).toEqual([[], [], []]);
   });
 
   test("a file convert-suite cannot read is its own error and exit code", async () => {
@@ -181,13 +182,23 @@ describe("evalup run: what stops it before any app call", () => {
     expect(seen).toHaveLength(3);
   });
 
-  test("a sealed case's finding is counted and never names the case", async () => {
-    addCase("c-0001");
-    addCase("c-5ea1ed00", { split: ["holdout"], more: { category: "nonsense" } });
-    const r = await go(["--mode", "smoke"]);
-    expect(r.code).toBe(1);
-    expect(r.stdout).toContain("1 sealed case, not named");
-    expect(r.stdout).not.toContain("c-5ea1ed00");
+  test("of a sealed case's finding only the code and a count are said: no id, no text, in a warning, an error or a label fix", async () => {
+    addCase("c-0001", { more: { metamorphic_parent: "c-5ea1ed00" } });
+    const sealed = { says: "is SECRETWANT in stock?", wants: "SECRETWANT", split: ["holdout"] };
+    addCase("c-5ea1ed00", sealed);
+    writeFileSync(join(state, "datasets", "dataset.yaml"), JSON.stringify({ schema_version: 1, dataset_version: 1, label_fixes: [
+      { case: "c-5ea1ed00", change: "x", status: "pending" }, { case: "c-0001", change: "y", status: "pending" }] }));
+    const warned = await go(["--mode", "smoke"]);
+    expect(warned.code).toBe(0);
+    expect(warned.stdout).toContain("  WARN echo_assertion (1 sealed case, not named)\n");
+    expect(warned.stdout).toContain("label fixes awaiting the owner: c-0001 (pending), 1 on sealed cases, not named");
+    addCase("c-5ea1ed00", { ...sealed, more: { category: "SECRETCATEGORY" } });
+    const wrong = await go(["--mode", "smoke"]);
+    expect(wrong.code).toBe(1);
+    expect(wrong.stdout).toMatch(/ {2}ERROR \w+ \(1 sealed case, not named\)\n/);
+    for (const text of [warned.stdout, wrong.stdout, readFileSync(join(state, "work", "validation.json"), "utf8")]) {
+      for (const secret of ["c-5ea1ed00", "SECRET"]) expect(text).not.toContain(secret);
+    }
   });
 
   test("more than 15 smoke cases: the estimate, exit 9 and no call; --yes runs them", async () => {
@@ -247,11 +258,13 @@ describe("evalup run: the runner's own exits", () => {
     expect(getIn(doc, "untrusted_adapter", "would") as string).toContain("/api/chat/ask");
     expect(getIn(doc, "untrusted_adapter", "approve") as string).toContain("evalup-trust");
     // Byte for byte what run-cases prints for the plan, and nothing was approved by the way.
-    const out = join(state, "reports", getIn(loads(readFileSync(join(state, "work", "plan.json"), "utf8")), "run_id") as string);
-    const own = await evalup(["run-cases", "--plan", join(state, "work", "plan.json"), "--out", out], { env });
+    const plan = join(state, "work", "mine.json");
+    const made = await evalup(["make-plan", join(state, "work", "converted.json"), "--mode", "smoke", "--state-dir", state, "-o", plan], { env });
+    const own = await evalup(["run-cases", "--plan", plan, "--out", getIn(loads(made.stdout), "out") as string], { env });
     expect([own.code, r.stdout.endsWith(own.stdout)]).toEqual([3, true]);
     expect((await go(["--mode", "smoke", "--yes"], { env })).code).toBe(3);
-    expect(seen).toEqual([]);
+    // Nothing was sent, and no plan is left of a run that never started.
+    expect([seen, plans()]).toEqual([[], []]);
   });
 
   test("a failed canary is exit 4 and too many infra errors exit 5, with no digest and no gate line", async () => {
@@ -317,16 +330,71 @@ describe("evalup run: regression and targeted", () => {
     expect(second.stdout).not.toContain("soft gate");
     expect(second.stdout).toContain("k = 1, against baseline regression-");
     expect(second.stdout).toContain("pass rate 1.0 -> 0.75 (delta -0.25); fixed 0, broken 1; n=4 can only detect ~");
-    expect(second.stdout).toContain("This run may replace the baseline");
-    // Another k is refused by the runner, unless the comparison is dropped.
-    expect((await go(["--k", "2"])).code).toBe(2);
-    expect((await go(["--k", "2", "--no-baseline"])).code).toBe(EXIT_COST_STOP);
+    expect(second.stdout).toContain("This run is red: pin it only if the user chooses a red baseline, and say so");
+    answer = () => ({});
+    expect((await go(["--yes"])).stdout).toContain("This run may replace the baseline (after a dataset_version bump, or if the user chooses)");
+    // At another k nothing is compared by itself, and a pair asked for by name is the runner's to refuse.
+    const other = await go(["--k", "2"]);
+    expect(other.code).toBe(EXIT_COST_STOP);
+    expect(other.stdout).toMatch(/not compared with the pinned baseline regression-\w+: it ran at k = 1, this run at k = 2/);
+    expect((await go(["--k", "2", "--baseline-verdicts", join(dir, "verdicts_for_stats.jsonl")])).code).toBe(2);
+    expect((await go(["--k", "2", "--no-baseline"])).stdout).not.toContain("not compared");
 
     rmSync(dir, { recursive: true });
     const calls = seen.length;
     const gone = await go(["--yes"]);
     expect([gone.code, seen.length]).toEqual([2, calls]);
     expect(gone.stdout).toContain("is gone");
+  });
+
+  test("--layer is not compared with the pinned run: a failure it does not score is no fix", async () => {
+    addCase("c-0001", { more: { gating: true, review: accepted, expect: { route: "shifts", answer: { must_contain: ["ok"] } } } });
+    const red = await go(["--k", "1", "--yes"]);
+    const dir = join(state, "reports", reports()[0] as string);
+    expect(red.code).toBe(EXIT_GATE_CLOSED);
+    expect(red.stdout).toContain(`No baseline yet. This run is red: pin it only if the user chooses a red baseline, and say so: evalup pin-baseline ${dir}`);
+    expect(red.stdout).not.toContain("pin this run");
+    expect((await evalup(["pin-baseline", dir])).code).toBe(0);
+    const r = await go(["--layer", "answer", "--k", "1", "--yes"]);
+    expect(r.code).toBe(0);
+    expect(r.stdout).toMatch(/not compared with the pinned baseline regression-\w+: --layer answer scores less than it did/);
+    for (const text of ["Against", "fixed 1", "pin-baseline"]) expect(r.stdout).not.toContain(text);
+  });
+
+  test("a targeted run with optimize's two flags counts what the edit fixed and broke", async () => {
+    suite();
+    addCase("c-0009", { more: { unit: "other", gating: true, review: accepted } });
+    answer = (m) => ({ text: m === "question c-0001" ? "no" : `ok ${m}` });
+    await go(["--k", "1", "--yes"]);
+    const dir = join(state, "reports", reports()[0] as string);
+    answer = (m) => ({ text: m === "question c-0002" || m === "question c-0003" ? "no" : `ok ${m}` });
+    const r = await go(["--mode", "targeted", "--tag", "billing", "--k", "1", "--baseline-verdicts", join(dir, "verdicts_for_stats.jsonl"), "--yes"]);
+    expect(r.stdout).toContain("fixed 1, broken 2; n=4");
+  });
+
+  test("another run of the state, started meanwhile, changes nothing in this one's report", async () => {
+    addCase("c-0001", { more: { review: accepted, covers: ["risk-oos-answered"] } });
+    addCase("c-0002");
+    answer = (m) => ({ waitMs: m === "question c-0002" ? 6000 : 0 });
+    const first = go(["--mode", "smoke"]);
+    for (let i = 0; i < 600 && seen.length < 2; i++) await Bun.sleep(20);
+    for (const id of ids(30).slice(2)) addCase(id, { more: { review: accepted, expect: { answer: { must_contain: ["ok"] , rubric: "r@v1" } } } });
+    const second = await evalup(["run", state, "--mode", "smoke"]);
+    expect(second.code).not.toBe(0);
+    const r = await first;
+    expect(r.code).toBe(0);
+    expect(r.stdout).toContain("Labels: 1 of 2 accepted by a human.");
+    expect(r.stdout).not.toContain("pin a rubric");
+    expect(r.stdout).not.toContain("differ from the run's");
+    // The plan the run started from is still there, for a resume or a judge pass.
+    expect(plans()).toEqual([`plan-${reports()[0] as string}.json`]);
+  });
+
+  test("two runs started together take two ids and two plans", async () => {
+    addCase("c-0001");
+    const both = await Promise.all([go(["--mode", "smoke"]), go(["--mode", "smoke"]), go(["--mode", "smoke"])]);
+    expect(both.map((r) => r.code)).toEqual([0, 0, 0]);
+    expect([reports().length, plans().length]).toEqual([3, 3]);
   });
 
   test("at k = 3 the repeats' numbers are there, and the routes confused", async () => {

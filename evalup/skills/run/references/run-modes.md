@@ -17,7 +17,8 @@ turns).
 ## `regression`
 
 - **Baseline.** `evalup run` compares with the run `reports/baseline.json` names,
-  at its `k`, and refuses a pair that cannot be compared before spending.
+  at its `k`, and refuses a pair that cannot be compared before spending. Not under
+  `--layer` or another `--k`: it says so.
   `--no-baseline` drops the comparison (another scoring version, or the pinned run
   is gone: then pin afresh). Across `dataset_version`s only the unchanged cases
   pair: quote what it says of the rest.

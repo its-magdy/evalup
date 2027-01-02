@@ -198,7 +198,8 @@ Run them anyway: CI checks only what a PR has pushed.
   `make_plan.ts` and by the runner reading an old `plan.json`.
 - **`evalup run` (`run.ts`) is a chain of the other CLIs, each its own process.**
   A check, a refusal or a number belongs in the CLI that owns it; `run.ts`
-  decides only when to stop and what to print. It starts nothing bigger than a
+  decides only when to stop and what to print. Each run has its own plan file,
+  `work/plan-<run-id>.json`, since two can run at once. It starts nothing bigger than a
   smoke run of 15 cases without `--yes`, never approves, never pins, and refuses
   a holdout run. The runner writes to its stdout and stderr directly, so a run
   outlives a killed parent, and `wait-run` finds `run_cases.ts` in `ps`.
@@ -254,6 +255,10 @@ Run them anyway: CI checks only what a PR has pushed.
   way for an adapter or a plan to start something, or to choose where a request
   goes, belongs in `_trust.reach`; that is also why a plan's
   `paths.scripts_dir` must be the runner's own directory.
+  The same hook entry runs `hooks/ask-generator.sh`: the test-generator agent has
+  Bash for `convert-suite` and `validate-cases` alone, and any other command of
+  its is asked about. It goes by the hook input's `agent_type`, so a stand-in
+  launched as `general-purpose` is not covered.
   The line always says `environment.kind` and the never-live tools, or that
   there are none (#398), and what `safe_to_attack` and
   `judge_may_see_production_data` allow (#406, #316): were they said only when

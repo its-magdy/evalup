@@ -50,8 +50,8 @@ plain regression plan, give `evalup optimize-plan <state> --pin-plan <plan>` (wi
 step 2's `--latency-s` and `--cost-from`), hold it to the rate-limit rule below and
 the budget, show what `next` costs and ask "Proceed?" for this run alone (skipped
 under a pre-approved budget). Say that step 2's check comes after it, since step 1's
-clusters come from that run, and may still refuse. Then `/evalup:run --regression`
-without `--baseline-verdicts`, then `evalup pin-baseline reports/<run-id>`.
+clusters come from that run, and may still refuse. Then `/evalup:run --regression
+--no-baseline`, then `evalup pin-baseline reports/<run-id>`.
 
 ## An undeclared rate limit
 

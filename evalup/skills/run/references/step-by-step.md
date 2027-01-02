@@ -1,7 +1,6 @@
 # The steps of `evalup run`, one by one
 
-Read this for a holdout run, a suite to check without a run, or a run that was
-cut off. `<work-dir>` is `<state-dir>/work/`: derived files, rebuilt every time.
+For a holdout run, a suite to check without a run, or a run that was cut off. `<work-dir>` is `<state-dir>/work/`: derived files, rebuilt every time.
 
 ## Convert and validate
 
@@ -31,12 +30,12 @@ Estimate from the dry run as run/SKILL.md §2 says, then the same command withou
 
 ## After a resume
 
-`wait-run`'s `resume` finishes the run and prints no report, and neither does a run
-that ended with exit 7. Then, all in one reply:
+Neither `wait-run`'s `resume` nor a run that ended with exit 7 prints a report. Then,
+all in one reply:
 
 - `evalup gate reports/<run-id> --show-cases` (a holdout run: without the flag).
 - When a case lists or covers a rule: `evalup rule-report reports/<run-id>
-  --profile <work-dir>/profile.json --cases <the run's plan.json>`.
+  --profile <work-dir>/profile.json --cases <work-dir>/plan-<run-id>.json`.
 - Smoke: Grep `results.json` for
   `untraced_tools|partly_unread_tools|loops_report_only`. Other modes: Read
   `results.json` and, where present, `routing_report.json`, `reliability.json`,

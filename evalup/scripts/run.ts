@@ -12,23 +12,23 @@
 // itself. Beside them: 1 is also an error validate-cases found (nothing was run), and a step that broke; 9 is the cost
 // stop, before any app call; 10 is a finished run whose gate is closed. 128 + N is a runner killed by signal N.
 import { constants as osConstants } from "node:os";
-import { readdirSync } from "node:fs";
+import { closeSync, constants as fsConstants, openSync, readdirSync, rmSync } from "node:fs";
 
 import { ArgumentParser } from "./_argparse.ts";
 import { escaped, show, word } from "./_case_digest.ts";
 import {
-  FULL_MODE_REMOVED, RUN_ID_RE, addVersionFlag, die, isMain, loadObject, loadText, osPath, printStdout, scriptArgv,
+  FULL_MODE_REMOVED, RUN_ID_RE, addVersionFlag, die, isMain, loadObject, loadText, osPath, outputRefusal, printStdout, scriptArgv,
   spawnEnv, unsafeCaseId, writeOutput,
 } from "./_common.ts";
 import { MODES, failingIds, select } from "./make_plan.ts";
-import { type JsonValue, PyDict, dumps, get, isDict, isInt, items, loads, truthy } from "./_pyjson.ts";
+import { type JsonValue, PyDict, dumps, get, isDict, isInt, items, loads, pyDict, truthy } from "./_pyjson.ts";
 import { isNumber } from "./_pynum.ts";
-import { compareCodePoints, decodeTextFile, pyRepr, pyStr, strip } from "./_pystr.ts";
+import { addSeconds, compareCodePoints, decodeTextFile, pyRepr, pyStr, strftime, strip, utcNow } from "./_pystr.ts";
 import { machineSigned } from "./validate_cases.ts";
 
 export const EXIT_COST_STOP = 9;
 export const EXIT_GATE_CLOSED = 10;
-/** The most cases a smoke run may have and still start without a yes (run/SKILL.md §1). */
+/** The most cases a smoke run may have and still start without a yes (run/SKILL.md §2). */
 export const SMOKE_FREE_CASES = 15;
 
 type Dict = PyDict<JsonValue>;
@@ -104,7 +104,7 @@ async function runner(args: readonly string[]): Promise<[number, string | null]>
 // -- validation -----------------------------------------------------------------------------------------------------------
 
 /** validate-cases' findings as text: every error with every wording; each warning code once, with its first wording, its
- * count and its cases. A sealed case is counted, never named. */
+ * count and its cases. Of a sealed case only the code and a count: a message can quote its text. */
 function findingLines(findings: readonly Dict[], sealed: ReadonlySet<string>, full: string): string[] {
   const groups = new Map<string, Dict[]>();
   for (const f of findings) {
@@ -114,30 +114,39 @@ function findingLines(findings: readonly Dict[], sealed: ReadonlySet<string>, fu
   const out: string[] = [];
   for (const [key, group] of groups) {
     const wordings = new Map<string, Dict[]>();
+    const hidden = new Set<string>();
     for (const f of group) {
-      let text = pyStr(get(f, "message"));
       const id = get(f, "case_id");
-      if (typeof id === "string" && id !== "" && sealed.has(id)) text = text.split(id).join("<sealed case>");
-      wordings.set(text, [...(wordings.get(text) ?? []), f]);
+      if (typeof id === "string" && sealed.has(id)) hidden.add(id);
+      else {
+        const text = unnamed(pyStr(get(f, "message")), sealed);
+        wordings.set(text, [...(wordings.get(text) ?? []), f]);
+      }
     }
+    if (hidden.size > 0) out.push(`  ${key} (${plural(hidden.size, "sealed case")}, not named)`);
     const where = (found: readonly Dict[]): string => {
       const ids = [...new Set(found.map((f) => get(f, "case_id")).filter((id) => id !== null))];
-      const open = ids.filter((id) => !(typeof id === "string" && sealed.has(id)));
-      const hidden = ids.length - open.length;
-      const named = [...open.map(idText), ...(hidden > 0 ? [`${plural(hidden, "sealed case")}, not named`] : [])].join(", ");
       const times = ids.length === found.length ? "" : `${found.length}x`;
-      return [times, named].filter(Boolean).join("; ");
+      return [times, ids.map(idText).join(", ")].filter(Boolean).join("; ");
     };
     const all = [...wordings];
+    if (all.length === 0) continue;
     if (key.startsWith("ERROR")) {
       for (const [text, found] of all) out.push(`  ${key} (${where(found)}): ${oneLine(text)}`);
       continue;
     }
     const [first] = all[0] as [string, Dict[]];
     const more = all.length - 1;
-    out.push(`  ${key} (${where(group)}): ${oneLine(first)}` +
+    out.push(`  ${key} (${where(all.flatMap(([, found]) => found))}): ${oneLine(first)}` +
       (more > 0 ? ` [${plural(more, "other wording")} in ${full}]` : ""));
   }
+  return out;
+}
+
+/** A message of an unsealed case or of the suite can name a sealed one (a parent, a twin). */
+function unnamed(text: string, sealed: ReadonlySet<string>): string {
+  let out = text;
+  for (const id of sealed) if (id !== "") out = out.split(id).join("<sealed case>");
   return out;
 }
 
@@ -153,18 +162,24 @@ function validate(stateDir: string, work: string): number | null {
   const doc = printed(checked.out);
   const findings = get(doc ?? new PyDict<JsonValue>(), "findings");
   if (doc === null || !Array.isArray(findings) || checked.code > 1) return refused(checked) || 1;
-  const full = at("validation.json");
-  writeOutput(full, checked.out);
   const summary = dict(get(doc, "summary"));
   const cases = list(loads(loadText(at("suite.json")) ?? "[]")).map(dict);
   const sealed = new Set(cases.filter((c) => holdsHoldout(get(c, "split"))).map((c) => get(c, "id"))
     .filter((id): id is string => typeof id === "string"));
+  // Every wording, for the reader of a shortened warning; a sealed case's is in validate-cases' own output only.
+  const full = at("validation.json");
+  const shown = findings.map(dict).filter((f) => !sealed.has(get(f, "case_id") as string))
+    .map((f) => new PyDict<JsonValue>([...f.entries()].map(([k, v]): [string, JsonValue] => [k, typeof v === "string" ? unnamed(v, sealed) : v])));
+  writeOutput(full, dumps(pyDict<JsonValue>({ findings: shown }), { indent: 2, ensureAscii: false }) + "\n");
   const errors = Number(get(doc, "error_count"));
   say(`Validated ${plural(cases.length, "case")}: ${plural(errors, "error")}, ${plural(Number(get(doc, "warn_count")), "warning")}`);
   for (const line of findingLines(findings.map(dict), sealed, full)) say(line);
-  const open = list(get(summary, "label_fixes_open")).map(dict);
-  if (open.length > 0) {
-    say(`  label fixes awaiting the owner: ${open.map((f) => `${idText(get(f, "case"))} (${oneLine(pyStr(get(f, "status")))})`).join(", ")}`);
+  const fixes = list(get(summary, "label_fixes_open")).map(dict);
+  if (fixes.length > 0) {
+    const open = fixes.filter((f) => !sealed.has(get(f, "case") as string));
+    const hidden = fixes.length - open.length;
+    say(`  label fixes awaiting the owner: ${[...open.map((f) => `${idText(get(f, "case"))} (${oneLine(pyStr(get(f, "status")))})`),
+      ...(hidden > 0 ? [`${hidden} on sealed cases, not named`] : [])].join(", ")}`);
   }
   const gaps = list(get(dict(get(summary, "traceability")), "gaps"));
   if (gaps.length > 0) say(`  not covered: ${gaps.map((g) => oneLine(pyStr(g))).join("; ")}`);
@@ -200,6 +215,26 @@ function lastRunOfTag(stateDir: string, converted: Dict, tag: string, split: str
     if (scored && failingIds(dir, wanted) !== null) return dir;
   }
   return null;
+}
+
+/** This run's id and a plan file of its own, `work/plan-<run-id>.json`: one shared plan.json could be another run's by
+ * the time this one reports (or is resumed: wait-run looks for that name). The file is made here, so that two runs
+ * started in one second take two ids. */
+function ownPlan(work: string, mode: string, given: string | null): [string, string] {
+  const at = (id: string): string => osPath.join(work, `plan-${id}.json`);
+  // An id of another shape is make-plan's to refuse, and names no file.
+  if (given !== null) return [given, RUN_ID_RE.fullmatch(given) ? at(given) : osPath.join(work, "plan.json")];
+  for (let s = 0; ; s++) {
+    const id = `${mode}-${strftime(addSeconds(utcNow(), s), "%Y%m%dT%H%M%SZ")}`;
+    const refusal = outputRefusal(at(id));
+    if (refusal !== null) die(refusal);
+    try {
+      closeSync(openSync(at(id), fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL, 0o666));
+      return [id, at(id)];
+    } catch (e) {
+      if ((e as { code?: unknown }).code !== "EEXIST" || s >= 60) throw e;
+    }
+  }
 }
 
 interface Baseline {
@@ -354,6 +389,7 @@ interface Facts {
   baseline: string | null;
   /** Part of the suite was left out (--layer, --single-turn): no baseline. */
   partial: boolean;
+  closed: boolean;
 }
 
 /** What the report needs and the digest does not say; an empty field is left out. */
@@ -397,9 +433,10 @@ function reportLines(f: Facts): string[] {
   const gates = list(get(results, "cases")).some((r) => truthy(get(dict(r), "gating")));
   if (f.mode === "regression" && accepted > 0 && !f.partial) {
     const has = osPath.isfile(osPath.join(f.stateDir, "reports", "baseline.json"));
-    out.push(!gates ? "Not for pinning: no case of this run gates."
-      : `${has ? "This run may replace the baseline (after a dataset_version bump, or if the user chooses)" : "No baseline yet: pin this run"}` +
-        `: evalup pin-baseline ${f.runDir}`);
+    const pin = `evalup pin-baseline ${f.runDir}`;
+    if (!gates) out.push("Not for pinning: no case of this run gates.");
+    else if (f.closed) out.push(`${has ? "" : "No baseline yet. "}This run is red: pin it only if the user chooses a red baseline, and say so: ${pin}`);
+    else out.push(`${has ? "This run may replace the baseline (after a dataset_version bump, or if the user chooses)" : "No baseline yet: pin this run"}: ${pin}`);
   }
   return out;
 }
@@ -437,7 +474,7 @@ export async function main(argv: string[]): Promise<number> {
   ap.addArgument("--baseline-verdicts", {
     metavar: "PATH",
     help: "compare with this run's verdicts_for_stats.jsonl. Default, under regression: the run reports/baseline.json names, " +
-      "at its k unless --k is given",
+      "at its k; none under --layer or another --k",
   });
   ap.addArgument("--no-baseline", { action: "store_true", help: "compare with nothing, whatever reports/baseline.json names" });
   ap.addArgument("--filter-failing", {
@@ -466,19 +503,29 @@ export async function main(argv: string[]): Promise<number> {
   const stateDir = text("state_dir") as string;
   const work = osPath.join(stateDir, "work");
   const given = text("baseline-verdicts");
-  const pin = mode === "regression" && given === null && !on("no-baseline") ? pinned(stateDir) : null;
+  const notes: string[] = [];
+  let pin = mode === "regression" && given === null && !on("no-baseline") ? pinned(stateDir) : null;
+  // A comparison nobody asked for by name must be a fair one. Cases this run leaves out (--single-turn) are no loss to
+  // stats; a layer left out turns a failure into a pass, and another k makes other verdicts.
+  const [layer, k] = [text("layer"), text("k")];
+  const apart = layer !== null ? `--layer ${layer} scores less than it did` : pin?.k != null && k !== null && k !== pin.k
+    ? `it ran at k = ${pin.k}, this run at k = ${k}` : null;
+  if (pin !== null && apart !== null) {
+    notes.push(`not compared with the pinned baseline ${pin.id}: ${apart}`);
+    pin = null;
+  }
 
   const invalid = validate(stateDir, work);
   if (invalid !== null) return invalid;
 
   const converted = osPath.join(work, "converted.json");
-  const planArgs = [converted, "--mode", mode, "--state-dir", stateDir, "-o", osPath.join(work, "plan.json")];
+  const [runId, planPath] = ownPlan(work, mode, text("run-id"));
+  const planArgs = [converted, "--mode", mode, "--state-dir", stateDir, "-o", planPath];
   for (const name of PLAN_VALUES) {
-    const value = text(name) ?? (name === "k" ? pin?.k ?? null : null);
+    const value = name === "run-id" ? runId : text(name) ?? (name === "k" ? pin?.k ?? null : null);
     if (value !== null) planArgs.push(`--${name}=${value}`);
   }
   for (const name of PLAN_SWITCHES) if (on(name)) planArgs.push(`--${name}`);
-  const notes: string[] = [];
   if (on("filter-failing")) {
     const last = lastRunOfTag(stateDir, loadObject(converted), tag as string, text("split") ?? "full",
       (a["dataset_version"] as number | bigint | null) ?? null);
@@ -490,11 +537,17 @@ export async function main(argv: string[]): Promise<number> {
   }
   const planned = step("make_plan.ts", planArgs, true);
   const made = printed(planned.out);
-  if (planned.code !== 0 || made === null) return refused(planned) || 1;
+  if (planned.code !== 0 || made === null) {
+    rmSync(planPath, { force: true });
+    return refused(planned) || 1;
+  }
+  const plan = loadObject(planPath);
   notes.push(...list(get(made, "notes")).map((n) => pyStr(n)));
-  const planPath = pyStr(get(made, "plan"));
   const runDir = pyStr(get(made, "out"));
-  const runId = pyStr(get(made, "run_id"));
+  // A plan no run started from is of no use to anyone.
+  process.on("exit", () => {
+    if (!osPath.lexists(runDir)) rmSync(planPath, { force: true });
+  });
   const count = Number(get(made, "cases"));
   const runArgs = ["--plan", planPath, "--out", runDir];
   const verdicts = given ?? pin?.verdicts ?? null;
@@ -533,7 +586,6 @@ export async function main(argv: string[]): Promise<number> {
     say(`The run finished, and evalup gate could not read it (exit ${gate.code}): quote no number.`);
     return 1;
   }
-  const plan = loadObject(planPath);
   const cases = list(get(plan, "cases")).map(dict);
   const profile = osPath.join(work, "profile.json");
   say("");
@@ -543,7 +595,8 @@ export async function main(argv: string[]): Promise<number> {
     if (rules.code === 0 && lines.length > 0) for (const line of lines) say(oneLine(pyStr(line)));
     else say(`business rules: not reported (evalup rule-report, exit ${rules.code}): ${oneLine(strip(rules.out))}`);
   }
-  for (const line of reportLines({ mode, stateDir, runDir, cases, baseline: pin?.id ?? null, partial: text("layer") !== null || on("single-turn") })) say(line);
+  for (const line of reportLines({ mode, stateDir, runDir, cases, baseline: pin?.id ?? null, partial: text("layer") !== null || on("single-turn"),
+    closed: gate.code !== 0 })) say(line);
   const soft = get(plan, "gate") === "soft" ? " It is a soft gate: feedback on an edit, not a merge decision." : "";
   const summary = dict(get(readRun(runDir, "results.json") ?? new PyDict<JsonValue>(), "summary"));
   const failures = Number(get(summary, "failures") ?? 0);

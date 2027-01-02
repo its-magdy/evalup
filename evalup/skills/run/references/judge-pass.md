@@ -86,4 +86,4 @@ Add one section to `report.md`, after the scripted results, headed **Judged
   only (`holdout_not_judged`).
 - A criterion with `rule: <id>` is reported under that rule's id, still
   provisional: after step 4 run `evalup rule-report reports/<run-id> --profile
-  <work-dir>/profile.json --cases <work-dir>/plan.json` again.
+  <work-dir>/profile.json --cases <work-dir>/plan-<run-id>.json` again.

@@ -142,7 +142,8 @@ describe("TestPluginLayout", () => {
   test("test_the_entry_points_are_executable", async () => {
     // Git stores the mode, so a 644 file ships as 644 to every install; 17 of 19 scripts once did, while the skills
     // invoked them as bare paths. Since 0.4.0 the CLIs are started by bun, through these two.
-    await subTests("path", ["bin/evalup", "bin/evalup-trust", "hooks/check-bun.sh", "hooks/ask-trust.sh"], (rel) => {
+    await subTests("path", ["bin/evalup", "bin/evalup-trust", "hooks/check-bun.sh", "hooks/ask-trust.sh",
+      "hooks/ask-generator.sh"], (rel) => {
       const path = join(ROOT, rel);
       assertTrue(isExecutable(path), "not executable");
       assertTrue(readText(path).startsWith("#!/bin/sh\n"));
@@ -784,6 +785,12 @@ describe("TestEvalupRunInTheSkills", () => {
     for (const phrase of ["| 9 | Stopped on the cost", "| 10 | Finished, **gate closed** |", "Never set `EVALUP_TRUST_ADAPTER`",
       "**Pass `--yes` only after the user agreed, under a pre-approved budget, or headless.**", "**Never end the turn on a `running` run**",
       "`evalup run` refuses it", "**Quote no number from this run.**"]) assertIn(phrase, skill);
+    // Only a regression run is compared by itself: a targeted training run names the pinned run and its k.
+    assertIn("`/evalup:run --targeted --tag <component> --k <baseline.json's k> --baseline-verdicts reports/<its run_id>/verdicts_for_stats.jsonl` " +
+      "(both, or nothing is compared)", readFlat("skills", "optimize", "SKILL.md"));
+    assertIn("`/evalup:run --regression --no-baseline`, then `evalup pin-baseline", readFlat("skills", "optimize", "references", "special-cases.md"));
+    assertIn("step 2 of each case", read("scripts", "score_agreement.ts"));
+    assertRegex(read("skills", "analyze", "references", "label.md"), "(?m)^2\\. Show that node[^#]*`unknown` is signal");
     // A holdout run's steps show no case.
     assertIn("never with `--show-cases`", readFlat("skills", "run", "references", "step-by-step.md"));
   });

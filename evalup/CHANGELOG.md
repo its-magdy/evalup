@@ -680,9 +680,10 @@ says when a release bumps it.
 - **A first session takes fewer calls** (part of #321). `/evalup:run`, and the
   first session's run, use `evalup run`. The `test-generator` agent now writes
   `dataset.yaml`, converts and validates its own cases, and hands back with no
-  error and a reason for each warning it left; for that it has a shell, which
-  its instructions limit to those two `evalup` commands. Where that shell is
-  refused it says so, and `evalup run` is the check.
+  error and a reason for each warning it left; for that it has a shell. A hook
+  asks you before it runs anything but those two `evalup` commands (headless, it
+  is refused). Where its shell is refused it says so, and `evalup run` is the
+  check.
 - **Runs, analyze and optimize read half the prompt text** (part of #321),
   counted in characters / 4: a smoke run 2,220 tokens (was 4,950), a judged
   regression run 5,050 (10,890), analyze 2,590 (6,760), optimize 4,200
@@ -814,8 +815,10 @@ says when a release bumps it.
   call (exit 1); so does the cost of anything but a smoke run of 15 cases or
   fewer, until `--yes` (exit 9, new). Codes 2 to 7 are `run-cases`' own. A
   closed gate is exit 10, and the last line says it. Every warning code is
-  printed once with its count and cases, and a sealed case is counted, not
-  named. A regression run is compared with the pinned baseline by itself. It
+  printed once with its count and cases; of a sealed case only the code and a
+  count. A regression run is compared with the pinned baseline by itself, except
+  under `--layer` or another `--k`. Each run keeps its plan as
+  `work/plan-<run-id>.json`. It
   never approves an adapter or pins, and refuses `--mode holdout`. No scoring
   change.
 - **`evalup optimize-plan`** prints what one optimize iteration needs and its

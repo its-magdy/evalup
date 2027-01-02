@@ -31,14 +31,13 @@ allowed-tools: >-
 
 Arguments (blank if none): $ARGUMENTS
 
-User-invoked only: this skill edits the user's prompts and spends sealed holdout
-looks. Other skills may recommend it, none may launch it.
+User-invoked only: other skills may recommend it, none may launch it.
 
 **Training proposes, the sealed holdout decides, one change at a time.** A user
 who pushes to skip a rule: [references/loop-discipline.md](references/loop-discipline.md)
-says why it exists. Send independent reads and calls together in one reply.
+says why it exists. Send independent calls together in one reply.
 
-## Preconditions — check, and refuse with the unlock path if unmet
+## Preconditions — refuse with the unlock path if unmet
 
 - **Objective dimension**: a layer row that fails on the chosen cluster's cases
   (`layers` in the latest regression run's `verdicts.jsonl`), not the capability
@@ -47,8 +46,8 @@ says why it exists. Send independent reads and calls together in one reply.
   make it visible. `judge/judged.json` is never an objective, a keep signal or a
   reason to revert.
 - **Usable case count**: `summary.usable_by_split.full` +
-  `summary.by_split.holdout` (no such key: 0), as validate-cases prints them
- . A usable training case is human-accepted, gating and no canary.
+  `summary.by_split.holdout` (no such key: 0), as validate-cases prints them.
+  A usable training case is human-accepted, gating and no canary.
   Holdout cases count by being sealed: nobody may read one to accept it.
 - **Holdout cases** are sealed cases, a count of cases; **app calls** are
   requests (cases × turns × k). **Cluster rate** is a cluster's share of the
@@ -190,11 +189,13 @@ run, look or edit. When it, or a warning, names another **scoring version**, a
    it carries the edit; again after any revert. Never measure, or spend a look, on
    an edit nobody has confirmed is live.
 
-   **Then measure**: `/evalup:run --regression --single-turn` (or `--targeted --tag
-   <component>` for an edit to one surface), diffed against
-   `reports/baseline.json`. `--include-multi-turn` drops `--single-turn`; without
-   it, say in the report that the candidate was selected on single-turn cases
-   only. The holdout always runs conversations.
+   **Then measure** against `reports/baseline.json`'s run: `/evalup:run --regression
+   --single-turn`, or for an edit to one surface `/evalup:run --targeted --tag
+   <component> --k <baseline.json's k> --baseline-verdicts
+   reports/<its run_id>/verdicts_for_stats.jsonl` (both, or nothing is
+   compared). `--include-multi-turn` drops `--single-turn`; without it, report that
+   only single-turn cases selected the candidate. The holdout always runs
+   conversations.
 5. **Gate on holdout**, only if training looks positive.
    - **Check the look first**: step 2's optimize-plan call with `--holdout-plan
      <plan>` and `--candidate <id>`. `stop: true` → do not spend it. Never measure
@@ -204,7 +205,7 @@ run, look or edit. When it, or a warning, names another **scoring version**, a
      is `champion_run` in `evalup seal-record show reports`
      (`reports/holdout-seal.json`), and the noise pair stays `noise_runs` for the
      whole seal. Then `evalup seal-record candidate reports/<candidate>`. Never
-     open a sealed case, whatever it did, nor ask `gate --show-cases` for one.
+     open a sealed case, nor ask `gate --show-cases` for one.
    - **The decision is one call**, never the runner's `comparison.json`:
      `evalup candidate gate --state-dir <state> --app <app> --id <id> reports/<champion>/verdicts_for_stats.jsonl reports/<candidate>/verdicts_for_stats.jsonl --noise-floor reports/<noise-a>/verdicts_for_stats.jsonl reports/<noise-b>/verdicts_for_stats.jsonl`.
      It keeps at P(improvement) ≥ 0.95 over the noise floor, lost cases counted as

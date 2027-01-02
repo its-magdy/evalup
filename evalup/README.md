@@ -564,7 +564,8 @@ case, the business rules and the numbers of a report. It is what `/evalup:run`
 calls, and it runs without Claude too. An error in the suite stops it before your
 app is called. So does the cost: anything but a smoke run of 15 cases or fewer
 prints an estimate and stops until you add `--yes`. A regression run is compared
-with the pinned baseline, at its `k`; `--no-baseline` drops that. It never
+with the pinned baseline, at its `k`, except under `--layer` or another `--k`;
+`--no-baseline` drops that. It never
 approves an adapter, never pins a baseline, and refuses `--mode holdout`.
 
 | Exit | `evalup run` |
