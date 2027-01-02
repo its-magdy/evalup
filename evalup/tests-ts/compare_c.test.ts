@@ -61,13 +61,15 @@ describe("what closes the gate is on the first line", () => {
   });
 
   test("a failing case with no earlier result, a new one and an edited one are counted, and are not broken", async () => {
-    const infra = await closing({ "c-u": "III", ...fine }, { "c-u": "FFF", ...fine });
+    const okay = { "c-e": { expect: { answer: { must_contain: ["okay"] } } } };
+    const [infra, added, ...edits] = await Promise.all([closing({ "c-u": "III", ...fine }, { "c-u": "FFF", ...fine }),
+      closing({ "c-u": "III", ...fine }, { "c-u": "FFF", "c-new": "FFF", ...fine }),
+      ...[1, 2].map((version) => closing({ "c-e": "PPP", ...fine }, { "c-e": "FFF", ...fine }, {}, { version, cases: okay }))]);
     expect(infra.got.first).toBe("Cannot conclude: all 2 compared cases got the same result as before, but 1 case fails now and has no earlier result to compare.");
     expect([at(infra.got.doc, "broken"), ids(infra.got.doc, "gained_result"), at(infra.got.doc, "conclusion", "failing_not_compared")]).toEqual([[], ["c-u"], 1]);
-    const added = await closing({ "c-u": "III", ...fine }, { "c-u": "FFF", "c-new": "FFF", ...fine });
     expect(added.got.first).toEndWith("but 2 cases fail now and have no earlier result to compare.");
-    for (const version of [1, 2]) {
-      const edited = await closing({ "c-e": "PPP", ...fine }, { "c-e": "FFF", ...fine }, {}, { version, cases: { "c-e": { expect: { answer: { must_contain: ["okay"] } } } } });
+    expect(edits).toHaveLength(2);
+    for (const edited of edits) {
       expect(edited.got.first).toBe("Cannot conclude: all 2 compared cases got the same result as before, but 1 case fails now and is not the same question " +
         "as before (edited).");
       expect(at(edited.got.doc, "broken")).toEqual([]);
@@ -75,13 +77,13 @@ describe("what closes the gate is on the first line", () => {
   });
 
   test("a case that lost its result is counted, also one that had it in some tries alone, or was edited since", async () => {
-    for (const [was, edit] of [["PPP", {}], ["PIP", {}], ["PPP", { input: { messages: [{ role: "user", content: "q c-l again" }] } }]] as const) {
+    await Promise.all(([["PPP", {}], ["PIP", {}], ["PPP", { input: { messages: [{ role: "user", content: "q c-l again" }] } }]] as const).map(async ([was, edit]) => {
       const { got, facts } = await closing({ "c-l": was, ...fine }, { "c-l": "UUU", ...fine }, {}, { cases: { "c-l": edit } });
       expect(at(facts, "lost_verdicts")).toHaveLength(1);
       expect(got.first).toStartWith("Cannot conclude: all 2 compared cases got the same result as before, but 1 that passed before got no result now.");
       expect(at(got.doc, "conclusion", "passed_before_no_result_now")).toBe(1);
       if (was === "PIP") expect(got.text).toContain("1 with a result before and none now: c-l (infra_error -> unscored, but 2 of 2 tries passed before)");
-    }
+    }));
   });
 
   test("across two dataset_versions, no gating case compared is said", async () => {

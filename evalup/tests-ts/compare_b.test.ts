@@ -99,10 +99,11 @@ describe("what it must not show", () => {
   });
 
   test("a case sealed since either run is counted and named nowhere: lists, answers, paths or errors", async () => {
-    const state = fresh();
+    const [state, older] = [fresh(), fresh()];
     const extra = { sealed_case_id_sha256: [sealedIdHash("c-secret")] };
-    const then = await ran(state, { "c-a": "P", "c-secret": "F", "c-b": "P" });
-    const now = await ran(state, { "c-a": "F", "c-b": "F" }, { id: AFTER, extra, says: { "c-a": { F: "see c-secret." } } });
+    const [then, now, one, two] = await Promise.all([ran(state, { "c-a": "P", "c-secret": "F", "c-b": "P" }),
+      ran(state, { "c-a": "F", "c-b": "F" }, { id: AFTER, extra, says: { "c-a": { F: "see c-secret." } } }),
+      ran(older, { "c-a": "P", "c-secret": "P" }), ran(older, { "c-a": "P", "c-secret": "F" }, { id: AFTER })]);
     const got: Got[] = await Promise.all([compare(now, then), compare(then, now)]);
     for (const { rc, text, doc } of got) {
       expect([rc, at(doc, "sealed_since")]).toEqual([0, 1]);
@@ -110,9 +111,6 @@ describe("what it must not show", () => {
       expect(text).toContain("(withheld: it may name a case sealed in the holdout)");
     }
     // Sealed after both runs: the newest run beside them says so.
-    const older = fresh();
-    const one = await ran(older, { "c-a": "P", "c-secret": "P" });
-    const two = await ran(older, { "c-a": "P", "c-secret": "F" }, { id: AFTER });
     expect(ids((await compare(two, one)).doc, "broken")).toEqual(["c-secret"]);
     await ran(older, { "c-a": "P" }, { id: LATER, extra });
     got.push(await compare(two, one));
@@ -123,10 +121,10 @@ describe("what it must not show", () => {
     got.push(await compare(two, one));
     expect(got[3]?.text).toContain("the reason names a case sealed in the holdout since, so it is not shown here");
     for (const dir of [then, one, two]) rmSync(join(dir, "cases", "c-secret", "answer.txt"), { force: true });
-    got.push(await compare(now, then), await compare(then, now), await compare(two, one), await compare(one, two));
+    got.push(...await Promise.all([compare(now, then), compare(then, now), compare(two, one), compare(one, two)]));
     expect(got.slice(3).map(({ rc }) => rc)).toEqual([2, 2, 2, 2, 2]);
     writeFileSync(join(then, "cases", "c-secret", "verdict.json"), "{");
-    got.push(await compare(now, then), await compare(then, now));
+    got.push(...await Promise.all([compare(now, then), compare(then, now)]));
     for (const { text, out } of got) expect(text + out).not.toContain("c-secret");
   });
 
@@ -241,7 +239,7 @@ describe("runs that cannot be compared", () => {
     const was = tree(state);
     const cwd = join(fresh(), "cwd");
     mkdirSync(cwd);
-    for (const argv of [[now, then], [now], ["--json", then, now]]) await run([...cli(join(SCRIPTS, "compare")), ...argv], { cwd });
+    await Promise.all([[now, then], [now], ["--json", then, now]].map((argv) => run([...cli(join(SCRIPTS, "compare")), ...argv], { cwd })));
     expect([tree(state), readdirSync(cwd), existsSync(join(state, "reports", "baseline.json"))]).toEqual([was, [], false]);
   });
 });

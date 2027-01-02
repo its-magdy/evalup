@@ -153,8 +153,8 @@ export function side(dir: string, results: Dict, id: string): Side {
 /** What --verify lets by, or says nothing readable about (#317): a case listed twice, whose rows may disagree, a case file
  * that parses and is no object, and repeats in a run that does not say how many it made (--verify takes that for one). */
 function checkCases(name: string, dir: string, results: Dict, known: ReadonlySet<string>, refuse: Refuse): void {
-  const file = osPath.join(dir, "manifest.yaml");
-  const [manifest, problem] = osPath.exists(file) && !osPath.isfile(file) ? [null, "has a manifest.yaml that is not a regular file"] : readManifest(dir);
+  const manifestPath = osPath.join(dir, "manifest.yaml");
+  const [manifest, problem] = osPath.exists(manifestPath) && !osPath.isfile(manifestPath) ? [null, "has a manifest.yaml that is not a regular file"] : readManifest(dir);
   if (manifest === null) refuse(`bad input: ${dir} ${problem}`, `bad input: ${name} has no manifest.yaml that can be read`);
   const listed = get(manifest, "cases");
   for (const [file, ids] of [["results.json", namedRows(results).map((row) => get(row, "case_id"))],

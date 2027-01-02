@@ -73,8 +73,8 @@ describe("the same answer as gate and stats", () => {
 
   test("a flaky case that fails more than chance explains is broken, and its mirror is fixed, as gate has it", async () => {
     const state = fresh();
-    const many = await ran(state, { "c-worse": "PPPPPPPPPF", "c-chance": "PPPPPPPPFF" });
-    const few = await ran(state, { "c-worse": "FFFFFFFFFF", "c-chance": "PPPPPPPFFF" }, { id: AFTER });
+    const [many, few] = await Promise.all([ran(state, { "c-worse": "PPPPPPPPPF", "c-chance": "PPPPPPPPFF" }),
+      ran(state, { "c-worse": "FFFFFFFFFF", "c-chance": "PPPPPPPFFF" }, { id: AFTER })]);
     const [got, back, closed] = await Promise.all([compare(few, many), compare(many, few), gate(few, many)]);
     expect([ids(got.doc, "broken"), gateBroken(closed.doc)]).toEqual([["c-worse"], ["c-worse"]]);
     expect([ids(got.doc, "flaky_no_clear_change"), ids(back.doc, "flaky_no_clear_change")]).toEqual([["c-chance"], ["c-chance"]]);
@@ -142,38 +142,32 @@ describe("what it says", () => {
 
   test("one try against three concludes nothing, lists what moved, and says what to run", async () => {
     const state = fresh();
-    const then = await ran(state, all(5, "FFF"));
-    const now = await ran(state, all(5, "P"), { id: SMOKE });
-    const got = await compare(now, then);
+    const [then, now] = await Promise.all([ran(state, all(5, "FFF")), ran(state, all(5, "P"), { id: SMOKE })]);
+    const [got, back, closed] = await Promise.all([compare(now, then), compare(then, now), gate(then, now)]);
     expect([got.rc, got.first]).toEqual([0, "Cannot conclude: this run tried each case once, the run before 3 times, and more tries find more failures. " +
       "Listed below: 5 fixed, 0 broken. Run the app again with /evalup:run --regression --k 3 (without Claude: the script under \"Without Claude (CI)\" in " +
       "evalup's README, its make-plan with --mode regression --k 3), then compare that run."]);
     expect(got.text).toContain("FIXED (5), tries passed before -> now:");
     expect(got.text).toContain("c-01: 0 of 3 -> 1 of 1 (failed answer; one try, so this may be chance)");
-    const back = await compare(then, now);
     expect(back.first).toContain("Compare with a run of the app from before the edit made with /evalup:run --regression --k 3 (without Claude: the script under \"Without Claude (CI)\"");
     expect(ids(back.doc, "broken")).toHaveLength(5);
     // gate takes the same pair, and names the same cases.
-    expect(gateBroken((await gate(then, now)).doc)).toEqual(ids(back.doc, "broken"));
+    expect(gateBroken(closed.doc)).toEqual(ids(back.doc, "broken"));
     for (const { first } of [got, back]) expect(first).not.toMatch(/better|worse|improved/i);
   });
 
   test("both answers, from the try that shows the change, and a long list is cut in the text alone", async () => {
-    const state = fresh();
-    const then = await ran(state, { ...all(12, "PP"), "c-mix": "FP" });
-    const now = await ran(state, { ...all(12, "PF"), "c-mix": "PP" }, { id: AFTER });
-    const got = await compare(now, then);
+    const [state, other] = [fresh(), fresh()];
+    const [then, now, mixed, failed] = await Promise.all([ran(state, { ...all(12, "PP"), "c-mix": "FP" }), ran(state, { ...all(12, "PF"), "c-mix": "PP" }, { id: AFTER }),
+      ran(other, { "c-w": "PPPPPPPPPF" }), ran(other, { "c-w": "FFFFFFFFFF" }, { id: AFTER })]);
+    const [got, back, bad] = await Promise.all([compare(now, then), compare(then, now), compare(failed, mixed)]);
     expect(got.text).toContain('c-01: 2 of 2 -> 1 of 2 (fails answer; flaky, so this may be chance)\n    before: "ok, try 1"\n    now: "sorry, try 2"');
     expect(got.text).toContain('c-mix: 1 of 2 -> 2 of 2 (failed answer; flaky, so this may be chance)\n    before: "sorry, try 1"\n    now: "ok, try 1"');
     expect([got.text.match(/^ {2}c-\d\d: /gm)?.length, got.text.includes("  and 2 more (--json lists all)")]).toEqual([10, true]);
     expect(ids(got.doc, "broken")).toHaveLength(12);
     // A passing try of a case that failed is in repeats/, not in the case's own answer.txt.
-    const back = await compare(then, now);
     expect(at(row(back.doc, "fixed", "c-01"), "answers", "before", "path")).toBe(join(now, "cases", "c-01", "answer.txt"));
     expect(at(row(back.doc, "broken", "c-mix"), "answers", "before", "text")).toBe("ok, try 1");
-    const other = fresh();
-    const mixed = await ran(other, { "c-w": "PPPPPPPPPF" });
-    const bad = await compare(await ran(other, { "c-w": "FFFFFFFFFF" }, { id: AFTER }), mixed);
     expect(["text", "turn"].map((key) => at(row(bad.doc, "broken", "c-w"), "answers", "before", key))).toEqual(["ok, try 1", null]);
     expect(String(at(row(bad.doc, "broken", "c-w"), "answers", "before", "path"))).toEndWith("cases/c-w/repeats/1/response.json");
   });

@@ -42,11 +42,11 @@ describe("what is sealed", () => {
     ];
     for (const add of newer) {
       add();
-      for (const pair of [[now, then], [then, now]] as const) {
+      await Promise.all(([[now, then], [then, now]] as const).map(async (pair) => {
         const got = await compare(...pair);
         expect([got.rc, at(got.doc, "sealed_since"), ids(got.doc, "broken"), ids(got.doc, "fixed")]).toEqual([0, 1, [], []]);
         expect(got.text + got.out).not.toContain("c-secret");
-      }
+      }));
     }
   });
 
@@ -57,10 +57,10 @@ describe("what is sealed", () => {
     writeFileSync(join(other, "c-secret.json"), "{");
     const typed: [string, string][] = [[join(other, "c-secret"), then], [then, join(other, "c-secret")], [elsewhere, join(state, "c-secret")],
       [join(elsewhere, "cases", "c-secret"), now], [then, join(other, "c-secret.json")], [join(now, "cases", "c-secret"), elsewhere]];
-    for (const argv of typed) {
+    await Promise.all(typed.map(async (argv) => {
       const got = await compare(...argv);
       expect([argv, got.rc, got.text.includes("c-secret"), got.text.includes("the reason names a case sealed in the holdout since")]).toEqual([argv, 2, false, true]);
-    }
+    }));
     // One run named, inside a run that is beside the one with the seal.
     const inside = await compare(join(then, "cases", "c-secret"));
     expect([inside.rc, inside.text.includes("c-secret")]).toEqual([2, false]);
@@ -133,10 +133,10 @@ test("a path named - is read for what is sealed beside it, as the parser takes i
   const [then] = await Promise.all([ran(left, { "c-a": "P" }), ran(left, { "c-a": "P" }, { id: LATER, ...seals("c-secret") }), ran(right, { "c-a": "P" }, { id: AFTER })]);
   symlinkSync(then, join(cwd, "-"));
   const bad = join(right, "reports", "c-secret");
-  for (const argv of [[bad, "-"], ["-", bad], ["--", bad, "-"]]) {
+  await Promise.all([[bad, "-"], ["-", bad], ["--", bad, "-"]].map(async (argv) => {
     const got = await run([...cli(join(SCRIPTS, "compare")), ...argv], { cwd });
     expect([argv, got.code, got.stdout.includes("names a case sealed in the holdout since"), got.stdout.includes("c-secret")]).toEqual([argv, 2, true, false]);
-  }
+  }));
 });
 
 test("a usage error names the bad word, whatever it stands beside, and a sealed case among the paths is withheld", async () => {
@@ -172,18 +172,18 @@ test("--json gives the same comparison before, between and after the two paths, 
     const { code, stdout, stderr } = await run([...cli(join(SCRIPTS, "compare")), ...argv], { cwd });
     return { code, stdout, stderr };
   };
-  const last = await said([now, then, "--json"]);
-  expect([last.code, last.stderr, ids(loads(last.stdout) as Dict, "fixed")]).toEqual([0, "", ["c-a"]]);
-  for (const argv of [["--json", now, then], [now, "--json", then], [now, "--json", "--", then], ["--json", now, "--json", then]]) {
-    expect([argv, await said(argv)]).toEqual([argv, last]);
-  }
-  // The output names a run as it was typed.
-  const dash = await said([now, "-", "--json"]);
-  expect([dash.code, await said([now, "--json", "-"])]).toEqual([0, dash]);
   const extra = join(state, "reports", "c-other");
-  for (const [argv, words] of [[[now, "--json", then, extra], extra], [[now, then, extra, "--jsno", "--json"], `${extra} --jsno`],
-    [[now, then, "--", "--json"], "--json"], [[now, "--jsno", then], `--jsno ${then}`]] as [string[], string][]) {
-    const got = await said(argv);
+  const moved = [["--json", now, then], [now, "--json", then], [now, "--json", "--", then], ["--json", now, "--json", then]];
+  const wrong: [string[], string][] = [[[now, "--json", then, extra], extra], [[now, then, extra, "--jsno", "--json"], `${extra} --jsno`],
+    [[now, then, "--", "--json"], "--json"], [[now, "--jsno", then], `--jsno ${then}`]];
+  const [last, dash, dashMoved, same, refused] = await Promise.all([said([now, then, "--json"]), said([now, "-", "--json"]), said([now, "--json", "-"]),
+    Promise.all(moved.map(said)), Promise.all(wrong.map(([argv]) => said(argv)))]);
+  expect([last.code, last.stderr, ids(loads(last.stdout) as Dict, "fixed")]).toEqual([0, "", ["c-a"]]);
+  expect(moved.map((argv, n) => [argv, same[n]])).toEqual(moved.map((argv) => [argv, last]));
+  // The output names a run as it was typed.
+  expect([dash.code, dashMoved]).toEqual([0, dash]);
+  for (const [n, [argv, words]] of wrong.entries()) {
+    const got = refused[n] as typeof last;
     expect([argv, got.code, got.stdout, got.stderr.endsWith(`error: unrecognized arguments: ${words}\n`) || got.stderr]).toEqual([argv, 2, "", true]);
   }
 });
@@ -195,10 +195,10 @@ test("a usage error withholds a case whose seal only the pinned run leads to, ho
   writeFileSync(pointer, dumps({ run_id: LATER }));
   symlinkSync(pointer, join(state, "reports", "baseline.json"));
   const bad = join(state, "reports", "c-secret");
-  for (const argv of [[now, "--jsno", bad], [now, then, bad], [now, "--json", then, bad], ["--json=c-secret", now, then]]) {
+  await Promise.all([[now, "--jsno", bad], [now, then, bad], [now, "--json", then, bad], ["--json=c-secret", now, then]].map(async (argv) => {
     const got = await run([...cli(join(SCRIPTS, "compare")), ...argv], { cwd });
     expect([argv, got.code, got.stdout, got.stderr.includes("the reason names a case sealed in the holdout since"), got.stderr.includes("c-secret")]).toEqual([argv, 2, "", true, false]);
-  }
+  }));
 });
 
 test("a named pipe where a run, a manifest or a baseline.json should be is exit 2, and is never opened", async () => {
@@ -279,22 +279,19 @@ describe("files that disagree with themselves", () => {
 
 describe("the first line", () => {
   test("names the tries that moved where no verdict did, and a check that no longer fails", async () => {
-    const state = fresh();
+    const [state, many, checks] = [fresh(), fresh(), fresh()];
     const how = { invocation: { route_from_response: "domain" }, cases: { "c-check": { expect: { route: "billing", answer: { must_contain: ["ok"] } } } } };
-    const [then, now] = await Promise.all([ran(state, { "c-f": "FPP", "c-1": "PPP" }), ran(state, { "c-f": "FFP", "c-1": "PPP" }, { id: AFTER })]);
-    const [down, up] = await Promise.all([compare(now, then), compare(then, now)]);
+    const [then, now, b, a, both, route] = await Promise.all([ran(state, { "c-f": "FPP", "c-1": "PPP" }), ran(state, { "c-f": "FFP", "c-1": "PPP" }, { id: AFTER }),
+      ran(many, { "c-f": "FPP", "c-g": "FFF", "c-h": "FFF" }), ran(many, { "c-f": "FFP", "c-g": "PFF", "c-h": "FIF" }, { id: AFTER }),
+      ran(checks, { "c-check": "RFR" }, how), ran(checks, { "c-check": "RRR" }, { ...how, id: AFTER })]);
+    const [down, up, several, fewer] = await Promise.all([compare(now, then), compare(then, now), compare(a, b), compare(route, both)]);
     expect(down.first).toBe("Cannot conclude: all 2 compared cases got the same result as before, but 1 still fails and passes fewer of its tries (2 of 3 -> 1 of 3), which can be chance.");
     expect(up.first).toEndWith("but 1 still fails and passes more of its tries (1 of 3 -> 2 of 3), which can be chance.");
     expect(down.text).toContain("0 fixed, 0 broken, 1 unchanged (1 passing, 0 failing)");
     expect([ids(down.doc, "flaky_no_clear_change"), at(down.doc, "conclusion", "verdict")]).toEqual([["c-f"], "cannot_conclude"]);
-    const many = fresh();
-    const [b, a] = await Promise.all([ran(many, { "c-f": "FPP", "c-g": "FFF", "c-h": "FFF" }), ran(many, { "c-f": "FFP", "c-g": "PFF", "c-h": "FIF" }, { id: AFTER })]);
-    expect((await compare(a, b)).first).toBe("Cannot conclude: all 3 compared cases got the same result as before, but 2 still fail and pass another share of their tries " +
+    expect(several.first).toBe("Cannot conclude: all 3 compared cases got the same result as before, but 2 still fail and pass another share of their tries " +
       "(1 more, 1 fewer), which can be chance. 1 still fails, but not on the same checks or tries.");
     // Failing on the route and the answer, then on the route alone: what reads as a new check the other way round.
-    const checks = fresh();
-    const [both, route] = await Promise.all([ran(checks, { "c-check": "RFR" }, how), ran(checks, { "c-check": "RRR" }, { ...how, id: AFTER })]);
-    const fewer = await compare(route, both);
     expect([at(fewer.doc, "conclusion", "verdict"), ids(fewer.doc, "unchanged")]).toEqual(["cannot_conclude", []]);
     expect(fewer.text).toContain("c-check (");
     expect(fewer.text).toContain("no longer fails answer");
@@ -302,8 +299,8 @@ describe("the first line", () => {
 
   test("a case edited since that lost its pass undoes a better at one dataset_version, as stats has it, and only there", async () => {
     const other = { expect: { answer: { must_contain: ["okay"] } } };
-    for (const [is, said] of [["U", "1 that passed before got no result now"], ["F", "1 that passed before and failed now is not the same question in both runs"]] as const) {
-      for (const version of [1, 2]) {
+    await Promise.all(([["U", "1 that passed before got no result now"], ["F", "1 that passed before and failed now is not the same question in both runs"]] as const).flatMap(([is, said]) =>
+      [1, 2].map(async (version) => {
         const state = fresh();
         const [then, now] = await Promise.all([ran(state, { ...four("F"), "c-e": "P" }), ran(state, { ...four("P"), "c-e": is }, { id: AFTER, version, cases: { "c-e": other } })]);
         const got = await compare(now, then);
@@ -317,8 +314,7 @@ describe("the first line", () => {
           expect(got.first).toStartWith("Better: 4 fixed and 0 broken of 4 compared cases, ");
           expect(got.first).toEndWith(is === "U" ? " 1 that passed before got no result now." : " 1 case fails now and is not the same question as before (edited).");
         }
-      }
-    }
+      })));
   });
 
   test("a case that undoes a better or a worse is counted there and nowhere else on the line", async () => {
