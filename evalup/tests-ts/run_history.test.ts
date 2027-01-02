@@ -92,6 +92,15 @@ describe("TestExactNull", () => {
     expect(num(block.get("p_two_sided"))).toBeCloseTo(2 / 720, 6);
   });
 
+  test("test_cox_stuart_could_not_have_flagged_that_series_at_all", () => {
+    // At n=6 Cox-Stuart's smallest attainable two-sided p is 2*(1/2)**3 = 0.25.
+    const coxStuartFloor = 2 * 0.5 ** 3;
+    expect(coxStuartFloor).toBeGreaterThan(0.05);
+    const block = drift([0.9, 0.88, 0.86, 0.84, 0.82, 0.8]);
+    expect(num(block.get("p_floor"))).toBeLessThan(0.05);
+    expect(num(block.get("p_floor"))).toBeLessThan(coxStuartFloor);
+  });
+
   test("test_a_flat_series_is_not_tested_rather_than_scored_p_one", () => {
     const block = drift([0.5, 0.5, 0.5, 0.5]);
     expect(block.get("tested")).toBe(false);
