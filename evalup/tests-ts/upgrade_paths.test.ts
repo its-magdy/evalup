@@ -881,7 +881,7 @@ describe("SkillsAtAnUpgrade", () => {
       "**Then count the looks this iteration needs**", "`<state>/work/plan-<run-id>.json` now",
       "evalup wait-run reports/<run-id> --timeout-s 5", "stop and say a reseal is due",
       "**Last, an older baseline is pinned again**", "ask \"Proceed?\" for this run alone",
-      "`/evalup:run --regression` without `--baseline-verdicts`, then `evalup pin-baseline reports/<run-id>`"];
+      "`/evalup:run --regression --no-baseline`, then `evalup pin-baseline reports/<run-id>`"];
     settle.slice(1).forEach((then, i) => before(special, settle[i] as string, then));
     const flow = ["evalup optimize-plan <state>` and settle its `next`",
       "1. **Ground first, edit never-first", "2. **Can this holdout keep a fix for this cluster?**",

@@ -189,13 +189,12 @@ run, look or edit. When it, or a warning, names another **scoring version**, a
    it carries the edit; again after any revert. Never measure, or spend a look, on
    an edit nobody has confirmed is live.
 
-   **Then measure** against `reports/baseline.json`'s run: `/evalup:run --regression
-   --single-turn`, or for an edit to one surface `/evalup:run --targeted --tag
-   <component> --k <baseline.json's k> --baseline-verdicts
-   reports/<its run_id>/verdicts_for_stats.jsonl` (both, or nothing is
-   compared). `--include-multi-turn` drops `--single-turn`; without it, report that
-   only single-turn cases selected the candidate. The holdout always runs
-   conversations.
+   **Then measure**: `/evalup:run --regression --single-turn`, compared with
+   `reports/baseline.json`'s run, or for an edit to one surface `/evalup:run
+   --targeted --tag <component> --k <baseline.json's k> --baseline-verdicts
+   reports/<its run_id>/verdicts_for_stats.jsonl` (both, or nothing is compared).
+   `--include-multi-turn` drops `--single-turn`; without it, report that only
+   single-turn cases selected the candidate. The holdout always runs conversations.
 5. **Gate on holdout**, only if training looks positive.
    - **Check the look first**: step 2's optimize-plan call with `--holdout-plan
      <plan>` and `--candidate <id>`. `stop: true` → do not spend it. Never measure
