@@ -393,9 +393,9 @@ describe("TestPluginLayout", () => {
   });
 
   test("test_the_judge_reads_only_named_paths_and_redacts_secrets", () => {
-    const judge = read("agents", "judge.md");
-    assertIn("only the paths your\n   assignment names", judge);
-    assertIn("**redact secrets**", judge);
+    const judge = readFlat("agents", "judge.md");
+    assertIn("only the paths your assignment names", judge);
+    assertIn("**Redact secrets**", judge);
   });
 
   test("test_optimize_never_compares_against_a_noise_run_it_renamed", () => {

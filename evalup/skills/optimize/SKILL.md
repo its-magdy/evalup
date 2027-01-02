@@ -170,8 +170,8 @@ run, look or edit. When it, or a warning, names another **scoring version**, a
    `evalup candidate begin --state-dir <state> --app <app> --id <id> <path>...`,
    every surface file you will touch. Revert is `evalup candidate revert
    --state-dir <state> --app <app> --id <id>`; it refuses a file someone else
-   changed since: tell the user, never `--force` it on your own. The user's
-   uncommitted work comes back with the copy.
+   changed since: tell the user, never `--force` it on your own. Uncommitted
+   work comes back with the copy.
 
    **Before the first edit of a seal, measure its noise pair — on the unedited
    app**, confirmed live. Only once step 2 has not refused: a refusal spends no

@@ -535,8 +535,8 @@ report says it on the first judged line whenever it is not `no`: "the app
 and its judge are both Claude: a judge passes its own family's failing
 outputs more often (Panickssery et al. 2024, arXiv 2508.06709, arXiv
 2604.06996); measured for this app only once labels exist." A Claude Code
-subagent cannot leave the Claude family (`agents/judge.md`), so the warning
-is the remedy available, plus §6's condition 5.
+subagent cannot leave the Claude family, so the warning is the remedy
+available, plus §6's condition 5.
 
 ## 13. The report, and labels
 
