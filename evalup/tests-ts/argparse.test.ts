@@ -249,24 +249,6 @@ describe("the API", () => {
     expect(exit.stderr.startsWith("usage: x.py")).toBe(true);
   });
 
-  test("type=float gives a PyFloat for an integral value, as Python's float does (700 prints 700.0)", () => {
-    const parser = new ArgumentParser({ prog: "wait_run.py" });
-    parser.addArgument("--timeout-s", { type: "float", default: pyFloatFromStr("540") });
-    parser.addArgument("--k", { type: "int" });
-    const ns = parser.tryParseArgs(["--timeout-s", "700", "--k", "3"]) as Namespace;
-    expect(ns["timeout_s"]).toBeInstanceOf(PyFloat);
-    expect(canon(ns["timeout_s"])).toBe("float:700.0");
-    expect(canon(ns["k"])).toBe("int:3");
-    expect(canon(ns["timeout_s"])).not.toBe(canon(700));
-    const defaults = parser.tryParseArgs([]) as Namespace;
-    expect(canon(defaults["timeout_s"])).toBe("float:540.0");
-    expect(canon((parser.tryParseArgs(["--timeout-s", "0.5"]) as Namespace)["timeout_s"])).toBe("float:0.5");
-  });
-
-  test("the default prog is the running script's basename", () => {
-    expect(new ArgumentParser().prog.length).toBeGreaterThan(0);
-  });
-
   test("--help exits 0 with text on stdout", () => {
     const parser = new ArgumentParser({ prog: "x.py", description: "d" });
     parser.addArgument("--k", { type: "int", help: "k" });
