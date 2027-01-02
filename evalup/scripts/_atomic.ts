@@ -1,8 +1,9 @@
 // A fresh temp file beside the one it will replace, and an fs error as the writers word it.
 import { randomInt } from "node:crypto";
-import { constants as fsConstants, openSync } from "node:fs";
+import { chmodSync, closeSync, constants as fsConstants, fsyncSync, linkSync, openSync, renameSync, unlinkSync, writeSync } from "node:fs";
 
-import { osErrorStr, osPath } from "./_common.ts";
+import { type MakedirsError, die, makedirs, osErrorStr, osPath } from "./_common.ts";
+import { PyValueError } from "./_pyjson.ts";
 import { pyRepr } from "./_pystr.ts";
 
 /** str(OSError): with no filename, one, or two (`'a' -> 'b'`, as os.replace words it). */
@@ -39,4 +40,59 @@ export function mkstemp(prefix: string, dir: string): [number, string] {
     }
   }
   throw last;
+}
+
+interface Options {
+  /** The temp file's name begins with it. */
+  prefix: string;
+  /** The new file's permission bits; what a plain open would give when not set. */
+  mode?: number | null;
+  /** Make the missing directories above `path`. */
+  parents?: boolean;
+  /** Refuse an existing `path` rather than replace it (link never overwrites). */
+  newName?: boolean;
+  sync?: boolean;
+  /** The refusal, given the OS's own words. */
+  failed?: (why: string) => string;
+}
+
+/** Replace `path` whole through a fresh temp file (never an existing name, never a symlink), or die saying why not. */
+export function replaceFile(path: string, bytes: Uint8Array, o: Options): void {
+  const parent = osPath.dirname(path);
+  let fd: number | null = null;
+  let tmp: string | null = null;
+  let failure: string | null = null;
+  let named: [string | null, string?] = [parent]; // the files an error here is about
+  try {
+    if (o.parents) makedirs(parent, true);
+    [fd, tmp] = mkstemp(o.prefix, parent);
+    named = [null];
+    for (let off = 0; off < bytes.length;) off += writeSync(fd, bytes, off);
+    if (o.sync) fsyncSync(fd);
+    const owned = fd;
+    fd = null;
+    closeSync(owned);
+    named = [tmp];
+    chmodSync(tmp, o.mode ?? 0o666 & ~process.umask());
+    named = [tmp, path];
+    if (o.newName) {
+      linkSync(tmp, path);
+      named = [tmp];
+      unlinkSync(tmp);
+    } else renameSync(tmp, path);
+    tmp = null;
+  } catch (e) {
+    if (e instanceof PyValueError || typeof (e as { code?: unknown }).code !== "string") throw e;
+    const why = osErrorText(e, (e as MakedirsError).pyFilename ?? named[0], named[1]);
+    failure = o.newName && (e as { code?: unknown }).code === "EEXIST" ? `refused: ${path} already exists; it was not written`
+      : (o.failed ?? ((text) => `cannot write ${path}: ${text}`))(why);
+  } finally {
+    if (fd !== null) closeSync(fd);
+    try {
+      if (tmp !== null) unlinkSync(tmp);
+    } catch {
+      // the write's own error is the one to say
+    }
+  }
+  if (failure !== null) die(failure);
 }

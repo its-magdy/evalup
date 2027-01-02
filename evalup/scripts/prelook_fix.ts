@@ -149,16 +149,6 @@ function pyIn(x: JsonValue, container: JsonValue): boolean {
   throw new PyTypeError(`argument of type '${pyTypeName(container)}' is not iterable`);
 }
 
-/** `os.path.splitext(p)[0]` (posixpath). */
-function splitextRoot(p: string): string {
-  const sepIndex = p.lastIndexOf("/");
-  const dotIndex = p.lastIndexOf(".");
-  if (dotIndex > sepIndex) {
-    for (let k = sepIndex + 1; k < dotIndex; k++) if (p[k] !== ".") return p.slice(0, dotIndex);
-  }
-  return p;
-}
-
 /** An fs error (an OSError), as opposed to one of ours. */
 function isOsError(e: unknown): boolean {
   return typeof (e as { code?: unknown } | null)?.code === "string";
@@ -282,7 +272,7 @@ export function rubricIds(entries: JsonValue): RubricEntry[] {
     let rid = isDict(front) ? dget(front, "rubric_id") : null;
     const file = at(e, "file");
     if (!isStr(file)) throw new PyTypeError(`expected str, bytes or os.PathLike object, not ${pyTypeName(file)}`);
-    const stem = splitextRoot(osPath.basename(file));
+    const stem = osPath.splitextRoot(osPath.basename(file));
     const names = new Set<string>();
     for (const n of [rubricName(rid), rubricName(stem)]) if (n !== null) names.add(n);
     if (!isStr(rid) || !strip(rid)) rid = stem;

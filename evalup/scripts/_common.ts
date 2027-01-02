@@ -1662,6 +1662,15 @@ export const osPath = {
   dirname(p: string): string {
     return osPath.split(p)[0];
   },
+  /** os.path.splitext(p)[0]. */
+  splitextRoot(p: string): string {
+    const sepIndex = p.lastIndexOf("/");
+    const dotIndex = p.lastIndexOf(".");
+    if (dotIndex > sepIndex) {
+      for (let i = sepIndex + 1; i < dotIndex; i++) if (p[i] !== ".") return p.slice(0, dotIndex);
+    }
+    return p;
+  },
   /** os.path.isabs. */
   isabs(p: string): boolean {
     return p.startsWith("/");

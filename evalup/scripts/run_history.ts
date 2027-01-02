@@ -40,6 +40,8 @@ import {
   isInt,
   isNumber,
   items,
+  iterOrEmpty,
+  normInt,
   keys,
   pyDict,
   pyEq,
@@ -92,19 +94,6 @@ interface Point {
 
 // -- Python operations the port needs ---------------------------------------
 
-/** `for x in value` over a parsed JSON value: a list's items, a dict's keys, a str's characters. */
-function pyIter(value: unknown): unknown[] {
-  if (Array.isArray(value)) return value;
-  if (isDict(value)) return keys(value as PyDict<unknown, PyKey>);
-  if (typeof value === "string") return cpArray(value);
-  throw new PyTypeError(`'${pyTypeName(value)}' object is not iterable`);
-}
-
-/** `value or []`, iterated. */
-function iterOrEmpty(value: unknown): unknown[] {
-  return truthy(value) ? pyIter(value) : [];
-}
-
 /** str.join: every item must be a str. */
 function pyJoin(sep: string, parts: readonly unknown[]): string {
   parts.forEach((part, i) => {
@@ -125,11 +114,6 @@ function pyAddSub(a: Num, b: Num, sign: 1 | -1): Num {
   const x = toNumber(a);
   const y = toNumber(b);
   return asFloat(sign === 1 ? x + y : x - y);
-}
-
-/** An int as _pyjson's value model holds it: a number up to 2^53 − 1, a bigint past it. */
-function normInt(x: bigint): number | bigint {
-  return x >= -9007199254740991n && x <= 9007199254740991n ? Number(x) : x;
 }
 
 /** Python's `a / b` for int or float operands: a float. */
@@ -232,15 +216,14 @@ function loadPoint(runDir: string): Point {
   point.legacy_scoring = scoringKey(manifest)[1];
   const caseSha = new PyDict<JsonValue, PyKey>();
   for (const c of iterOrEmpty(get(manifest, "cases"))) {
-    if (isDict(c)) caseSha.set(get(c as PyDict<JsonValue>, "id") as PyKey, get(c as PyDict<JsonValue>, "sha256"));
+    if (isDict(c)) caseSha.set(get(c, "id") as PyKey, get(c, "sha256"));
   }
   point.case_sha256 = caseSha;
   point.sealed_now = get(manifest, "sealed_case_id_sha256");
   point.summary = summary;
   const verdicts = new PyDict<JsonValue, PyKey>();
-  for (const raw of iterOrEmpty(get(results, "cases"))) {
-    if (!isDict(raw)) continue;
-    const row = raw as PyDict<JsonValue>;
+  for (const row of iterOrEmpty(get(results, "cases"))) {
+    if (!isDict(row)) continue;
     if (truthy(get(row, "case_id"))) verdicts.set(get(row, "case_id") as PyKey, get(row, "verdict"));
   }
   point.case_verdicts = verdicts;

@@ -1014,3 +1014,21 @@ export function dumps(obj: unknown, opts: DumpsOptions = {}): string {
   enc.encode(obj, 0);
   return enc.parts.join("");
 }
+
+/** `for x in value` over a parsed JSON value: a list's items, a dict's keys, a str's characters; else a TypeError. */
+export function pyIter(value: unknown): JsonValue[] {
+  if (Array.isArray(value)) return value as JsonValue[];
+  if (isDict(value)) return keys(value as PyDict<unknown, PyKey>) as JsonValue[];
+  if (typeof value === "string") return [...value];
+  throw new PyTypeError(`'${pyTypeName(value)}' object is not iterable`);
+}
+
+/** `value or []`, iterated. */
+export function iterOrEmpty(value: unknown): JsonValue[] {
+  return truthy(value) ? pyIter(value) : [];
+}
+
+/** An int as this value model holds it: a number when it is exact, else a bigint. */
+export function normInt(x: bigint): number | bigint {
+  return x >= -9007199254740991n && x <= 9007199254740991n ? Number(x) : x;
+}

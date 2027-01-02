@@ -32,6 +32,8 @@ import {
   isInt,
   isStr,
   loads,
+  normInt,
+  pyIter,
   pyDict,
   pyEq,
   pySorted,
@@ -47,19 +49,6 @@ type Int = number | bigint;
 // ---------------------------------------------------------------------------------------------------------------
 // Python's operators on a value of any JSON type (see the header).
 
-/** `for x in v`. */
-function pyIter(v: unknown): JsonValue[] {
-  if (Array.isArray(v)) return v as JsonValue[];
-  if (isDict(v)) return [...(v as Dict).keys()] as JsonValue[];
-  if (typeof v === "string") return cpArray(v);
-  throw new PyTypeError(`'${pyTypeName(v)}' object is not iterable`);
-}
-
-/** An int in the value model: a number when it fits in 2^53, else a bigint. */
-function intOf(x: bigint): Int {
-  return x >= -9007199254740991n && x <= 9007199254740991n ? Number(x) : x;
-}
-
 /** `int(v)`. */
 function pyInt(v: unknown): Int {
   if (typeof v === "string") return pyIntFromStr(v);
@@ -69,7 +58,7 @@ function pyInt(v: unknown): Int {
     const x = toNumber(v);
     if (Number.isNaN(x)) throw new PyValueError("cannot convert float NaN to integer");
     if (!Number.isFinite(x)) throw new PyOverflowError("cannot convert float infinity to integer");
-    return intOf(BigInt(Math.trunc(x)));
+    return normInt(BigInt(Math.trunc(x)));
   }
   throw new PyTypeError(
     `int() argument must be a string, a bytes-like object or a real number, not '${pyTypeName(v)}'`,
@@ -78,7 +67,7 @@ function pyInt(v: unknown): Int {
 
 /** Python's int + int. */
 function intAdd(a: Int, b: Int): Int {
-  return intOf(BigInt(a) + BigInt(b));
+  return normInt(BigInt(a) + BigInt(b));
 }
 
 // ---------------------------------------------------------------------------------------------------------------

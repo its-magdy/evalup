@@ -10,23 +10,17 @@
 //     _pystr's.
 import { createHash } from "node:crypto";
 import {
-  chmodSync,
-  closeSync,
   readFileSync,
   readdirSync,
-  renameSync,
   statSync,
-  unlinkSync,
-  writeSync,
 } from "node:fs";
 import { constants as osConstants } from "node:os";
 
-import { mkstemp, osErrorText } from "./_atomic.ts";
+import { osErrorText, replaceFile } from "./_atomic.ts";
 import { ArgumentParser, REMAINDER } from "./_argparse.ts";
 import {
   isMain,
   BadJSON,
-  type MakedirsError,
   SCHEMA_VERSION,
   addVersionFlag,
   die,
@@ -36,7 +30,6 @@ import {
   loadObject,
   loadText,
   loadsStrict,
-  makedirs,
   osPath,
   scriptArgv,
   spawnEnv,
@@ -46,7 +39,7 @@ import {
   writeStdout,
 } from "./_common.ts";
 import { unifiedDiff } from "./_difflib.ts";
-import { type JsonValue, type PyDict, PyValueError, dumps, get, isDict, isInt, pyDict } from "./_pyjson.ts";
+import { type JsonValue, type PyDict, dumps, get, isDict, isInt, pyDict } from "./_pyjson.ts";
 import { compareCodePoints, decodeTextFile, pyRepr, splitlines, strftime, utcNow, utf8Decode, utf8Encode } from "./_pystr.ts";
 import { requireOneSeal } from "./seal_record.ts";
 import { argumentParser } from "./stats.ts";
@@ -256,65 +249,10 @@ export function loadRecord(cdir: string, app: string): Dict {
   return doc;
 }
 
-/** default_mode() */
-export function defaultMode(): number {
-  return 0o666 & ~process.umask();
-}
-
 /** write_bytes_atomic(path, data, mode=None, context=""): replace `path` whole through a fresh temp file, with
  * `mode` or the umask's default. */
 export function writeBytesAtomic(path: string, data: Uint8Array, mode: number | null = null, context = ""): void {
-  const parent = osPath.dirname(path);
-  let fd: number | null = null;
-  let tmp: string | null = null;
-  let failure: string | null = null;
-  try {
-    try {
-      makedirs(parent, true);
-    } catch (e) {
-      if (e instanceof PyValueError) throw e;
-      throw Object.assign(e as object, { pyText: osErrorText(e, (e as MakedirsError).pyFilename ?? parent) });
-    }
-    try {
-      [fd, tmp] = mkstemp(".candidate-", parent);
-    } catch (e) {
-      throw Object.assign(e as object, { pyText: osErrorText(e, (e as { pyFilename?: string }).pyFilename ?? parent) });
-    }
-    try {
-      let off = 0;
-      while (off < data.length) off += writeSync(fd, data, off);
-      const owned = fd;
-      fd = null;
-      closeSync(owned);
-    } catch (e) {
-      throw Object.assign(e as object, { pyText: osErrorText(e, null) });
-    }
-    try {
-      chmodSync(tmp, mode === null ? defaultMode() : mode);
-    } catch (e) {
-      throw Object.assign(e as object, { pyText: osErrorText(e, tmp) });
-    }
-    try {
-      renameSync(tmp, path);
-    } catch (e) {
-      throw Object.assign(e as object, { pyText: osErrorText(e, tmp, path) });
-    }
-    tmp = null;
-  } catch (e) {
-    const pyText = (e as { pyText?: unknown }).pyText;
-    if (typeof pyText !== "string") throw e;
-    failure = `cannot write ${path}: ${pyText}${context}`;
-  } finally {
-    if (fd !== null) closeSync(fd);
-    if (tmp !== null) {
-      try {
-        unlinkSync(tmp);
-      } catch {
-        // contextlib.suppress(OSError)
-      }
-    }
-  }
-  if (failure !== null) die(failure);
+  replaceFile(path, data, { prefix: ".candidate-", mode, parents: true, failed: (why) => `cannot write ${path}: ${why}${context}` });
 }
 
 /** Where this machine notes that it wrote `record` for `cdir`: in the user's own configuration, by its hash. The

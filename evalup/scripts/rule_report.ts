@@ -22,6 +22,7 @@ import {
   isFloat,
   isInt,
   items,
+  iterOrEmpty,
   pyDict,
   pyEq,
   pyTypeName,
@@ -44,19 +45,6 @@ const JUDGED_SCHEMA = "evalup/judged/1";
 const SHOWN = 5;
 
 // -- Python operations the port needs ---------------------------------------------------------------------------
-
-/** `for x in value`: a list's items, a dict's keys, a str's characters; TypeError otherwise. */
-function pyIter(value: unknown): unknown[] {
-  if (Array.isArray(value)) return value;
-  if (value instanceof PyDict) return [...value.keys()];
-  if (typeof value === "string") return cpArray(value);
-  throw new PyTypeError(`'${pyTypeName(value)}' object is not iterable`);
-}
-
-/** `value or []`, iterated. */
-function iterOrEmpty(value: unknown): unknown[] {
-  return pyIter(truthy(value) ? value : []);
-}
 
 /** `x.items()` on a value Python only assumes is a dict: AttributeError otherwise. */
 function dictItems(x: unknown): [PyKey, JsonValue][] {
@@ -234,7 +222,7 @@ function caseCovers(path: string, runDir: string): [Map<string, string[]>, numbe
   if (!osPath.isfile(manifestPath)) die(`${runDir}: no manifest.yaml, so --cases cannot be matched to the run's cases`);
   const want = new Map<string, JsonValue>();
   for (const c of iterOrEmpty(get(readObject(manifestPath, "manifest.yaml"), "cases"))) {
-    const entry = isDict(c) ? (c as Dict) : null;
+    const entry = isDict(c) ? c : null;
     if (entry !== null && typeof get(entry, "id") === "string") want.set(get(entry, "id") as string, get(entry, "sha256"));
   }
   const out = new Map<string, string[]>();
@@ -436,7 +424,7 @@ function judgedIndex(judged: Dict | null): [PyDict<JsonValue, PyKey>, PyDict<Jso
   if (judged === null) return [new PyDict<JsonValue, PyKey>(), new PyDict<JsonValue, PyKey>()];
   const cases = new PyDict<JsonValue, PyKey>();
   for (const c of iterOrEmpty(get(judged, "cases"))) {
-    if (isDict(c)) cases.set(get(c as Dict, "case_id") as PyKey, c as Dict);
+    if (isDict(c)) cases.set(get(c, "case_id") as PyKey, c);
   }
   const rubricsRaw = get(judged, "rubrics");
   const rubrics = isDict(rubricsRaw) ? (rubricsRaw) : new PyDict<JsonValue>();
@@ -484,7 +472,7 @@ function judgedResult(
     return merged(out, pyDict<JsonValue>({ state: "unjudged", verdict: null, reason: truthy(reason) ? reason : "unjudged" }));
   }
   const crit =
-    (iterOrEmpty(get(r, "criteria")).find((c) => isDict(c) && pyEq(get(c as Dict, "id"), critId)) as Dict | undefined) ??
+    (iterOrEmpty(get(r, "criteria")).find((c) => isDict(c) && pyEq(get(c, "id"), critId)) as Dict | undefined) ??
     null;
   if (crit === null || !(pyEq(get(crit, "verdict"), "pass") || pyEq(get(crit, "verdict"), "fail"))) {
     // #323: the judge pass writes why a verdict did not stand as `not_counted` (a refusal case) or `check_failed`.
@@ -496,7 +484,7 @@ function judgedResult(
     );
   }
   const quotes = iterOrEmpty(get(crit, "evidence"))
-    .filter((e) => isDict(e) && typeof get(e as Dict, "quote") === "string")
+    .filter((e) => isDict(e) && typeof get(e, "quote") === "string")
     .map((e) => get(e as Dict, "quote"));
   return merged(out, pyDict<JsonValue>({ state: r.get("state") as JsonValue, verdict: crit.get("verdict") as JsonValue, quotes }));
 }
@@ -569,22 +557,9 @@ function finish(row: Dict): Dict {
   else if (checkedBy.length > 0) row.set("verdict", "judged");
   else row.set("verdict", "not checked");
   // The judged verdict is apart, always: provisional/calibrated, never in `verdict`, never a gate.
-  let jv: Dict | null = null;
-  for (const state of ["calibrated", "provisional"]) {
-    if (n(j.get(state) as Dict, "fail")) {
-      jv = pyDict<JsonValue>({ state, verdict: "fail" });
-      break;
-    }
-  }
-  if (jv === null) {
-    for (const state of ["calibrated", "provisional"]) {
-      if (n(j.get(state) as Dict, "pass")) {
-        jv = pyDict<JsonValue>({ state, verdict: "pass" });
-        break;
-      }
-    }
-  }
-  row.set("judged_verdict", jv);
+  const jv = ["fail", "pass"].flatMap((verdict) => ["calibrated", "provisional"].map((state) => ({ state, verdict })))
+    .find(({ state, verdict }) => n(j.get(state) as Dict, verdict));
+  row.set("judged_verdict", jv === undefined ? null : pyDict<JsonValue>(jv));
   return row;
 }
 

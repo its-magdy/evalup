@@ -174,16 +174,6 @@ function walk(
   }
 }
 
-/** os.path.splitext(p)[0]. */
-function splitextRoot(p: string): string {
-  const sepIndex = p.lastIndexOf("/");
-  const dotIndex = p.lastIndexOf(".");
-  if (dotIndex > sepIndex) {
-    for (let i = sepIndex + 1; i < dotIndex; i++) if (p[i] !== ".") return p.slice(0, dotIndex);
-  }
-  return p;
-}
-
 /** Does `name` end in .yaml or .yml, in any letter case (#327)? */
 function isYamlName(name: string): boolean {
   const lowered = lower(name);
@@ -330,7 +320,7 @@ function templateEntries(stateDir: string): Dict[] {
     }
     entries.push(
       pyDict<JsonValue>({
-        template_id: splitextRoot(osPath.basename(path)),
+        template_id: osPath.splitextRoot(osPath.basename(path)),
         file: osPath.relpath(path, base),
         sha256: sha256Of(plain),
       }),

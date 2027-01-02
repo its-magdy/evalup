@@ -151,13 +151,11 @@ export function optionalId(row: Dict, field: string): string | null {
   return typeof value === "string" && strip(value) ? strip(nfc(value)) : null;
 }
 
-/** optional_version(row, lineno, path) */
-export function optionalVersion(row: Dict, lineno: number, path: string): Int | null {
-  const value = get(row, "rubric_version");
+/** A row's version field: an integer >= 1, or null when it has none. `of`: what it is copied from. */
+export function optionalVersion(row: Dict, field: string, of: string, lineno: number, path: string): Int | null {
+  const value = get(row, field);
   if (value === null) return null;
-  if (typeof value === "boolean" || !isInt(value) || value < 1) {
-    die(`${path}:${lineno}: rubric_version=${pyRepr(value)} must be an integer ` + ">= 1 (the rubric file's `version`)");
-  }
+  if (!isInt(value) || value < 1) die(`${path}:${lineno}: ${field}=${pyRepr(value)} must be an integer >= 1 (${of})`);
   return value;
 }
 
@@ -169,17 +167,6 @@ export function optionalModel(row: Dict, lineno: number, path: string): string |
     die(`${path}:${lineno}: judge_model_id=${pyRepr(value)} must be a non-empty ` + "string (judged.json's resolved_model_id)");
   }
   return strip(nfc(value));
-}
-
-/** #323: the judge version a row's `judge_label` was given under: judged.json's `judge_version`. A row that carries
- * a rubric version and a model id and no judge version was labelled before the field existed, under version 1. */
-export function optionalJudgeVersion(row: Dict, lineno: number, path: string): Int | null {
-  const value = get(row, "judge_version");
-  if (value === null) return null;
-  if (typeof value === "boolean" || !isInt(value) || value < 1) {
-    die(`${path}:${lineno}: judge_version=${pyRepr(value)} must be an integer ` + ">= 1 (judged.json's judge_version)");
-  }
-  return value;
 }
 
 /** group_name(rubric_id, version, model): a judge version other than 1 is named, so version 1's names stay. */
@@ -207,8 +194,9 @@ export function loadPairs(path: string): [Pair[], number] {
   const latest = new PyDict<[number, Dict], PyTuple>();
   rows.forEach((row, index) => {
     const lineno = index + 1;
-    const rubricVersion = optionalVersion(row, lineno, path);
-    const stated = optionalJudgeVersion(row, lineno, path);
+    const rubricVersion = optionalVersion(row, "rubric_version", "the rubric file's `version`", lineno, path);
+    // #323: a row with a rubric version and a model id and no judge version was labelled before the field existed, under version 1.
+    const stated = optionalVersion(row, "judge_version", "judged.json's judge_version", lineno, path);
     const key = tuple(
       optionalId(row, "rubric_id"),
       optionalId(row, "node_id"),

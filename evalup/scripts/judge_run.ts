@@ -261,16 +261,6 @@ function isOsError(e: unknown): boolean {
   return typeof (e as { code?: unknown } | null)?.code === "string";
 }
 
-/** posixpath.splitext(p)[0]. */
-function splitextRoot(p: string): string {
-  const sepIndex = p.lastIndexOf("/");
-  const dotIndex = p.lastIndexOf(".");
-  if (dotIndex > sepIndex) {
-    for (let k = sepIndex + 1; k < dotIndex; k++) if (p[k] !== ".") return p.slice(0, dotIndex);
-  }
-  return p;
-}
-
 /** `x + suffix` for a value Python only knows to be a str: TypeError otherwise. */
 function strCat(x: unknown, suffix: string): string {
   if (typeof x !== "string") throw new PyTypeError(`unsupported operand type(s) for +: '${pyTypeName(x)}' and 'str'`);
@@ -477,7 +467,7 @@ function indexRubrics(entries: readonly JsonValue[]): Dict {
     const front = get(entry, "frontmatter");
     const fileRaw = get(entry, "file");
     const file = pyStr(truthy(fileRaw) ? fileRaw : "");
-    const stemRaw = splitextRoot(osPath.basename(file));
+    const stemRaw = osPath.splitextRoot(osPath.basename(file));
     const stem = stemRaw ? stemRaw : null;
     const rid = isDict(front) ? get(front, "rubric_id") : null;
     if (typeof rid !== "string") continue;

@@ -36,7 +36,7 @@ function count(c: Counter, k: string): number {
 }
 
 /** Counter == Counter: the same positive count for every key. */
-function counterEq(a: Counter, b: Counter): boolean {
+export function counterEq(a: Counter, b: Counter): boolean {
   if (a.size !== b.size) return false;
   for (const [k, n] of a) if (b.get(k) !== n) return false;
   return true;
