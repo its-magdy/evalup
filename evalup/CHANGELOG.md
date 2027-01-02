@@ -783,6 +783,15 @@ says when a release bumps it.
 
 ### Added
 
+- **`evalup gate <run> --show-cases` prints the run's cases in one text**
+  (#321): after the usual summary, each case that did not pass with the user's
+  message, what each failing check expected and got, the app's answer and HTTP
+  status, its tries at k > 1, the rules it covers and its directory; then the
+  passing and skipped ids. It shows 25 cases in detail (`--max-cases N`) and
+  names the rest. It prints the app's text whatever `data.may_contain_pii`
+  says, with a warning unless that is `false`, so keep it out of CI logs. A run
+  that holds a sealed case is refused. Without the flag the output is the same,
+  and no exit code or verdict changes.
 - **`evalup optimize-plan`** prints what one optimize iteration needs and its
   next step (#318): looks needed and left, whether the holdout can keep a fix
   for the chosen cluster, how many cases to generate and seal if not, and the
