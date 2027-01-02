@@ -201,13 +201,19 @@ describe("TestPluginLayout", () => {
     // #106: in a Claude Code subagent the harness refuses Write on findings.md and report.md by name (probed
     // 2026-11-22; a draft, other .md files and an Edit are allowed). The two steps that create them go through
     // write_artifact.ts, whose --help holds the draft-then-write steps and the fallback.
+    // run (#321) writes report.md with Write in the main session, where it is allowed, and gives a subagent the whole
+    // command, so neither opens --help for it.
     await withSubTests(async (subTest) => {
-      for (const [skill, artifact] of [["discover", "`findings.md`"], ["run", "`report.md`"]] as const) {
-        const text = read("skills", skill, "SKILL.md");
-        await subTest(`skill=${skill}`, () => {
-          assertRegex(text, escape(artifact) + "[^.]*`evalup write-artifact`");
-        });
-      }
+      await subTest("skill=discover", () => {
+        assertRegex(read("skills", "discover", "SKILL.md"), escape("`findings.md`") + "[^.]*`evalup write-artifact`");
+      });
+      await subTest("skill=run", () => {
+        const text = readFlat("skills", "run", "SKILL.md");
+        assertIn("Refused (a subagent)", text);
+        assertIn("`evalup write-artifact --state-dir <state-dir> reports/<run-id>/report.md --from " +
+          "<state-dir>/drafts/report.txt --move`", text);
+        assertIn("final message", text);
+      });
       // discover records into findings.md from step 3 on, so the pointer sits before the Procedure, where the
       // file's first write happens.
       const discover = read("skills", "discover", "SKILL.md");

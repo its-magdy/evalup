@@ -260,14 +260,15 @@ Run them anyway: CI checks only what a PR has pushed.
   path, id or key read from one is checked before it is written to, and
   `candidates/<id>/before.json` counts only when `candidate` noted, in the
   user's own configuration, that it wrote it.
-- **`findings.md` and a run's `report.md` are created through
-  `evalup write-artifact`, never Write** (#106). In a Claude Code subagent
+- **`findings.md`, and a run's `report.md` in a subagent, are created through
+  `evalup write-artifact`, never Write** (#106; the main session may Write
+  `report.md`, one call less: #321). In a Claude Code subagent
   the harness refuses Write on those two names ("Subagents should return
   findings as text"); a probe on 2026-11-22 found a draft
   (`drafts/findings.txt`), other `.md` files and an Edit to an existing one
-  allowed. So discover and run Write a draft and hand it to the script,
-  whose `--help` is the one place the steps and the fallback (the full text
-  in the final message) are written; later changes are Edits. It writes
+  allowed. So they Write a draft and hand it to the script, whose `--help`
+  has the steps and the fallback (the full text in the final message); later
+  changes are Edits. It writes
   `findings.md`, `reports/**/*.md` and optimize's
   `candidates/<id>/{reflection,outcome}.md` inside a real state location only, and
   `--move` deletes only a regular file under `<state>/drafts/`, so a
