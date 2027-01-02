@@ -785,17 +785,8 @@ function asJson(g: Groups, conclusion: Conclusion, before: Side, after: Side, ne
 }
 
 export function main(argv: string[]): number {
-  // RUN and BEFORE as the parser reads them, or the pinned run; every word when it cannot read them.
-  let typed = argv;
+  let typed: string[] = [];
   const ap = new (class extends ArgumentParser {
-    override parseKnownArgs(args: string[]): ReturnType<ArgumentParser["parseKnownArgs"]> {
-      const [found, extras] = super.parseKnownArgs(args);
-      const run = found["run"] as string;
-      // One too many is named in the usage error, so what is sealed beside it counts as well; a mistyped option is no path.
-      typed = [run, (found["before"] as string | null) ?? pointerBeside(run),
-        ...extras.filter((word) => !word.startsWith("-") || argv.includes("--"))];
-      return [found, extras];
-    }
     override errorExit(message: string): ArgparseExit {
       return super.errorExit(speaker(typed).show(message, "the arguments are not RUN [BEFORE] [--json]"));
     }
@@ -815,6 +806,12 @@ export function main(argv: string[]): number {
     help: "the run from before the edit: a run directory or a baseline.json (default: the baseline.json beside RUN, the pinned run)",
   });
   ap.addArgument("--json", { action: "store_true", help: "print everything as JSON, each list in full" });
+  // The words that can be paths, whether or not the line parses; a lone one is compared with the run pinned beside it. With
+  // none, every word: nothing says what is sealed, so the usage error must not repeat what was typed.
+  const end = argv.indexOf("--");
+  const words = argv.filter((word, i) => (end >= 0 && i > end) || ap.isPositional(word));
+  const lone = words.filter((word) => word !== "--").length === 1;
+  typed = words.length === 0 ? argv : lone ? [...words, pointerBeside(words[0] as string)] : words;
   const a = ap.parseArgs(argv);
   const runDir = a["run"] as string;
   const { known, show, refuse } = speaker(typed);

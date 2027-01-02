@@ -139,6 +139,31 @@ test("a path named - is read for what is sealed beside it, as the parser takes i
   }
 });
 
+test("a usage error names the bad word, whatever it stands beside, and a sealed case among the paths is withheld", async () => {
+  const [state, cwd, linked] = [fresh(), fresh(), fresh()];
+  const [then, now] = await Promise.all([ran(state, { "c-a": "P" }), ran(state, { "c-a": "P" }, { id: AFTER }), ran(state, { "c-a": "P" }, { id: LATER, ...seals("c-secret") })]);
+  for (const name of ["-", "-5", "-a b"]) symlinkSync(then, join(linked, name));
+  const surplus = join(state, "reports", "c-other");
+  const bad = join(state, "reports", "c-secret");
+  const [ignored, unknown] = ["ignored explicit argument 'true'", "unrecognized arguments: --jsno"];
+  const withheld = "the reason names a case sealed in the holdout since";
+  // The working directory holds no run, so a word wrongly read as a path there hides the message.
+  const table: [string[], string, string?][] = [
+    [[now, then, "--json=true"], ignored], [[now, "--json=true"], ignored], [["--json=true", "--", now, then], ignored],
+    [["--jsno", "--", now, then], unknown], [["--jsno", now], unknown], [[now, then, "--jsno"], unknown],
+    [[now, then, surplus], `unrecognized arguments: ${surplus}`], [["--", now, then, surplus], `unrecognized arguments: ${surplus}`],
+    [["--jsno", now, "-"], unknown, linked], [["--jsno", "--", now, "-"], unknown, linked],
+    [[now, then, bad], withheld], [["--jsno", "--", now, then, bad], withheld], [["--json=c-secret", "--", now, then], withheld],
+    // Only the word that starts with a dash leads to what is sealed.
+    ...["-", "-5", "-a b"].map((word): [string[], string, string] => [["--json=c-secret", word], withheld, linked]),
+    [["--json=c-secret", "--", "-5"], withheld, linked],
+  ];
+  await Promise.all(table.map(async ([argv, said, from = cwd]) => {
+    const got = await run([...cli(join(SCRIPTS, "compare")), ...argv], { cwd: from });
+    expect([argv, got.code, got.stdout, got.stderr.includes(said) ? said : got.stderr, got.stderr.includes("c-secret")]).toEqual([argv, 2, "", said, false]);
+  }));
+});
+
 test("a named pipe where a run, a manifest or a baseline.json should be is exit 2, and is never opened", async () => {
   const state = fresh();
   const [then, now] = await Promise.all([ran(state, { "c-a": "P" }), ran(state, { "c-a": "P" }, { id: AFTER })]);
