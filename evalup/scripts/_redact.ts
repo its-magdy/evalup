@@ -48,15 +48,26 @@ export function maskUrl(url: string, pairs: Pairs, fromApp = false): string {
   return scheme + clean(host.slice(0, at + 1)) + host.slice(at + 1) + clean(rest);
 }
 
+/** Where a message of evalup's quotes the app, after the words that lead in to it and up to evalup's next: a stream's
+ * error, a status line that is none, a trace store's error, a charset's name. */
+const QUOTE_RE = compile(String.raw`(a run error \(|BadStatusLine: |query service error: |it declares charset )([\s\S]*?)` +
+  String.raw`(\)(?:, so its tool-call list may be incomplete[\s\S]*)?$|, which evalup cannot read|, but its bytes are not in it|$)`);
+
 /** `text` with the values masked where one stands as a value: the whole text, quoted or in brackets, after a
  * credential's name, or in a URL. With `fromApp`, as inText has it: the app's own words, where it can say the login in any
- * place, and a word lost costs less than a login shown. */
+ * place, and a word lost costs less than a login shown; what a message of evalup's quotes of them (QUOTE_RE) too. */
 export function maskShort(text: string, pairs: Pairs, fromApp = false): string {
   if (pairs.length === 0) return text;
   if (pairs.some(([value]) => value === text)) return nameOf(text, pairs);
   if (fromApp) {
     return compile(`(${URL_TEXT})|${inText(pairs, true)}`).sub((m) =>
       (m.group(1) !== null ? maskUrl(m.group(1) as string, pairs, true) : masked(m.group(0) as string, pairs)), text);
+  }
+  const quote = QUOTE_RE.search(text);
+  if (quote !== null) {
+    const [lead, said, rest] = [1, 2, 3].map((n) => quote.group(n) as string) as [string, string, string];
+    const at = text.indexOf(lead);
+    return maskShort(text.slice(0, at), pairs) + lead + maskShort(said, pairs, true) + maskShort(rest + text.slice(at + (lead + said + rest).length), pairs);
   }
   const v = oneOf(pairs);
   const places = String.raw`(?<=["'])(${v})(?=\\?["'])|(?<=\()(${v})(?=\))|` +

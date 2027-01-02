@@ -3,7 +3,7 @@
 // any request, and validate-cases runs that same pre-flight (validate_cases.adapterRefusal). No Python twin.
 //
 // It reads the RESOLVED adapter, so a problem names the field and never quotes what the field holds.
-import { holdsRef, piiUnreadable, readsTraceStore } from "./_common.ts";
+import { holdsRef, piiSaysFalse, readsTraceStore } from "./_common.ts";
 import { ENTRY_MARKERS, TEMPLATE_KEYS } from "./_history.ts";
 import { JSONDecodeError, type JsonValue, type PyDict, type PyKey, get, isDict, isInt, isNumber, isStr, items, loads, toNumber, truthy } from "./_pyjson.ts";
 import { type Pattern, compile } from "./_pyre.ts";
@@ -245,7 +245,7 @@ export function adapterProblems(adapter: unknown, written: unknown = adapter): s
   const mode = get(block, "mode");
   if (mode === "http") out.push(...httpProblems(block, get(written as Dict, "invocation") as Dict));
   else if (truthy(get(block, "auth")) && !isDict(get(block, "auth"))) out.push(...authProblems(get(block, "auth"), false));
-  if (piiUnreadable(get(adapter as Dict, "data"))) {
+  if (piiSaysFalse(get(adapter as Dict, "data"))) {
     out.push("adapter.data.may_contain_pii must be true or false, written without quotes: this text would be read as true");
   }
   const exec = get(block, "exec");
@@ -263,8 +263,8 @@ export function adapterProblems(adapter: unknown, written: unknown = adapter): s
   const conversation = get(block, "conversation");
   const history = isDict(conversation) ? get(conversation as Dict, "history") : null; // it has its own rule on <history>
   if (body !== null && history === null && !SAYS_WHICH_CASE.some((marker) => body.values.some((text) => text.includes(marker)))) {
-    out.push(`adapter.invocation.request_body holds none of ${SAYS_WHICH_CASE.join(", ")}, so every case would send the app ` +
-      "the same request: mark where the user's message goes, spelled exactly");
+    out.push(`adapter.invocation.request_body holds none of ${SAYS_WHICH_CASE.join(", ")}, so the app would never get a ` +
+      "case's message: mark where the user's message goes, spelled exactly");
   }
   out.push(...historyProblems(history));
   out.push(...readProblems(block));

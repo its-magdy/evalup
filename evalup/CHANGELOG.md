@@ -883,7 +883,7 @@ says when a release bumps it.
     Placeholders in `request_body`'s values are filled in as before, and other
     text in angle brackets is sent as before.
   - **A `request_body` with none of `<user turn>`, `<history>` and `<case id>`**,
-    a misspelled one included: every case sent the same request.
+    a misspelled one included: the app never got the case's message.
   - **A login that was left out**: an `auth.type` evalup does not know
     (`Bearer`, `basic`) or a missing one, beside a login it would drop, or
     `headers` with no headers. Every request went out without it, and nothing
@@ -920,7 +920,8 @@ says when a release bumps it.
   text the app sent, one of two or three characters is hidden wherever it
   occurs, as before, and one of a single character where it stands alone; a
   URL's host and a dotted number such as an IP address stay whole. This now
-  covers a short login in a URL, not only one in a header. Older files are not
+  covers a short login in a URL, not only one in a header. What a message of
+  evalup's quotes from the app counts as the app's text. Older files are not
   rewritten.
 - **A bad `timeout_s` is refused before the run starts** (exit 3). `30s`,
   `"30"` or `-5` ended an http run with an internal error, and in exec mode

@@ -119,6 +119,7 @@ const REFUSED: [string, () => Dict, string][] = [
   ["an unknown correlation", () => adapterOf({}, { traces: { ...STORE, correlation: "traceparent_echo" } }), "traces.correlation must be traceparent-echo"],
   ["an unknown trace source", () => adapterOf({}, { traces: { ...STORE, source: "jaegr" } }), "traces.source must be one of"],
   ["a quoted may_contain_pii", () => adapterOf({}, { data: { may_contain_pii: "false" } }), "data.may_contain_pii must be true or false"],
+  ["a may_contain_pii of No in quotes", () => adapterOf({}, { data: { may_contain_pii: " No" } }), "data.may_contain_pii must be true or false"],
   ["a may_contain_pii of false from a ${REF}", () => adapterOf({}, { data: { may_contain_pii: "${NO}" } }), "data.may_contain_pii must be true or"],
   // Refused by the runner before; the validator said nothing.
   ["a timeout with a unit", () => adapterOf({ timeout_s: "30s" }), "timeout_s must be a plain number of seconds above 0, such as 30, got '30s'"],
@@ -307,8 +308,8 @@ describe("what stays allowed", () => {
     });
   }
 
-  test("a may_contain_pii that says true as text is true to the manifest and to git", async () => {
-    await subTests((v) => String(v), ["true", "yes", "${YES}", loads("1.0")], async (value) => {
+  test("a may_contain_pii that is any text but a false one is true to the manifest and to git", async () => {
+    await subTests((v) => String(v), ["true", "yes", "${YES}", "unknown", loads("1.0")], async (value) => {
       for (const dir of [join(fx.tmp, "run"), join(fx.state, "reports")]) rmSync(dir, { recursive: true, force: true });
       const results = await runAll(adapterOf({}, { data: { may_contain_pii: value } }), env);
       assertEqual(["run", "validate"].map((command) => results.get(command)?.[0]), [0, 0], results.get("run")?.[1]);

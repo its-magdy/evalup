@@ -518,14 +518,13 @@ export function traceWait(value: JsonValue, dflt: number): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
-/** traces values that would end every run with a stack trace: the runner compares them as numbers, or opens them. */
-/** Is `data.may_contain_pii` set to something read as true that does not say so, such as the text "false"? */
-export function piiUnreadable(data: unknown): boolean {
+/** Is `data.may_contain_pii` text that says false? It would be read as true, as any other text is: the safe reading. */
+export function piiSaysFalse(data: unknown): boolean {
   const value = isDict(data) ? get(data as PyDict<unknown>, "may_contain_pii") : null;
-  if (!truthy(value) || value === true || pyEq(value, 1)) return false;
-  return !(typeof value === "string" && ["true", "yes", "on", "y", "1"].includes(value.trim().toLowerCase()));
+  return typeof value === "string" && ["false", "no", "off", "0"].includes(value.trim().toLowerCase());
 }
 
+/** traces values that would end every run with a stack trace: the runner compares them as numbers, or opens them. */
 function badTraceValues(adapter: PyDict<JsonValue>): string[] {
   const traces = get(adapter, "traces");
   if (truthy(traces) && !isDict(traces)) return [`adapter.traces must be a mapping that holds source, got ${pyTypeName(traces)}`];
@@ -815,8 +814,8 @@ export function unknownAdapterValues(adapter: PyDict<JsonValue>): string[] {
     }
   }
   const data = get(adapter, "data");
-  if (!holdsRef(isDict(data) ? get(data, "may_contain_pii") : null) && piiUnreadable(data)) { // a ${REF}: _adapter.ts
-    problems.push("adapter.data.may_contain_pii must be true or false, written without quotes: this value would be read as true");
+  if (!holdsRef(isDict(data) ? get(data, "may_contain_pii") : null) && piiSaysFalse(data)) { // a ${REF}: _adapter.ts
+    problems.push("adapter.data.may_contain_pii must be true or false, written without quotes: this text would be read as true");
   }
   problems.push(...badTraceValues(adapter));
   const tools = get(adapter, "tools") ?? [];

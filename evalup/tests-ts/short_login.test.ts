@@ -135,6 +135,26 @@ describe("a short login value", () => {
     });
   });
 
+  test("what a message of evalup's quotes from the app is masked as the app's text, and evalup's own words are not", async () => {
+    const event = (e: unknown): string => `data: ${JSON.stringify(e)}\n\n`;
+    const body = event({ type: "RUN_STARTED", threadId: "t", runId: "r" }) + event({ type: "RUN_ERROR", message: "bad login 42dev en the" });
+    const app = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data: (socket, data) => {
+      socket.end(data.toString().startsWith("POST /sse") ? `HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n${body}` : "no HTTP for 42dev en the\r\n");
+    } } });
+    fx.addCleanup(() => app.stop(true));
+    const [header, bearer] = [{ type: "headers", headers: { "X-Login": "${LOGIN}" } }, { type: "bearer", token_env: "LOGIN" }];
+    await subTests(([name]) => name, [["a header login", header, "42", "${LOGIN}dev en the"], ["a bearer login", bearer, "dev", "42${LOGIN} en the"], ["a word of evalup's", header, "the", "42dev en ${LOGIN}"]] as const, async ([, auth, LOGIN, said]) => {
+      for (const [endpoint, want] of [["/sse", `the stream reported a run error (bad login ${said})`], ["/raw", `no usable response: BadStatusLine: no HTTP for ${said}\r\n`]] as const) {
+        const path = join(fx.tmp, "adapter.json");
+        const sse = endpoint === "/sse" ? { response_format: "sse", sse: { protocol: "ag-ui" }, response_body: '{"text": "<answer>"}' } : {};
+        writeFileSync(path, dumps(makeAdapter(`http://127.0.0.1:${app.port}`, { schema_version: 1, invocation: { auth, endpoint: `POST ${endpoint}`, ...sse } })));
+        const report = loads((await run([...cli("run_cases"), "--probe", "--adapter", path, "--message", "hi"], { env: { LOGIN } })).stdout);
+        assertEqual(getIn(report, "problems", 0), want);
+        assertIn(`probe did not verify the adapter: ${want}`, getIn(report, "error"));
+      }
+    });
+  });
+
   test("a login the app reads from a URL and says back decoded is masked, and an ordinary short text is not", async () => {
     await subTests(([name]) => name, [["long", "token", "ab%26cd", "${LOGIN}"], ["three characters", "token", "A%377", "${LOGIN}"], ["with a quote", "token", "a%22b%5Cc", "${LOGIN}"],
       ["long, no login's name", "q", "ab%26cd", "${LOGIN}"], ["decoded to two characters, no login's name", "lang", "%65%6E", "en"]] as const, async ([, parameter, value, want]) => {
