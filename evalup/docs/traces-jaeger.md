@@ -1,20 +1,18 @@
 # Reading traces from Jaeger
 
-**Status:** `traces.source: jaeger` is built (#39, proven live 2026-11-29 on
-a TypeScript streaming tool agent exporting OTel through a collector to both
-a file and Jaeger v2; §2). §1 is still the route for a store the runner
-cannot read (Tempo, or a Jaeger without api_v3), and §3's header-based
-correlation is still a proposal. This note began 2026-09-26, after the first
-field test on a real app (RefApp, ASP.NET Core, OTLP → Jaeger / Aspire)
-found that the runner read `otlp-file` only (findings F-007, F-009, F-040).
+`traces.source: jaeger` reads one trace, by id, from a Jaeger query service
+(§2). For a store the runner cannot read (Tempo, or a Jaeger without api_v3),
+feed `otlp-file` through a collector (§1). Header-based correlation (§3) is a
+proposal, not built. How this came about, and its live check, is in
+[design-history/traces-jaeger.md](https://github.com/its-magdy/evalup/blob/main/design-history/traces-jaeger.md).
 
 ## 1. Feeding `otlp-file` from any backend — no plugin change
 
 The runner reads one growing file of OTLP/JSON spans (`traces.location`),
 and once the case's trace id appears in it, copies that trace's spans into the
-case's `trace.json` for `normalize_trace.ts` to read. Any app
-that already exports OTLP can feed that file by putting an OpenTelemetry
-Collector in front of the backend it has and fanning out:
+case's `trace.json` for `normalize_trace.ts` to read. An app that already
+exports OTLP can feed that file through an OpenTelemetry Collector placed in
+front of the backend it has:
 
 ```yaml
 # otel-collector.yaml — one receiver, two exporters
@@ -42,16 +40,11 @@ Then, in the adapter: `traces.source: otlp-file`, `traces.location: <that
 path>`, a **declared** correlation (§3), and an `invocation.health_check` —
 pre-flight verifies the trace join on that call, and a queryable source with
 an explicit correlation but no health check exits 3 asking for one (runner
-contract §4, item 4 "Trace branch"). Sources, checked 2026-09-26:
-fileexporter keys (`path`, `format`, `rotation`) from the
-opentelemetry-collector-contrib README; Jaeger's native OTLP on 4317/4318
-from the Jaeger 1.35 announcement. `discover` records these declarations in
-`adapter.yaml`; the user places the collector — that is why the README and
-`help` no longer say discover "sets up the file exporter".
+contract §4, item 4 "Trace branch"). `discover` records these declarations in
+`adapter.yaml`; the user places the collector.
 
-A port note from the field test: the app was already pointed at `:4317`,
-which on that host was the Aspire dashboard, not Jaeger. Whoever sets this up
-checks what listens on the OTLP port before assuming spans reached Jaeger.
+Check what listens on the OTLP port before assuming spans reached Jaeger:
+`:4317` can be another tool's (the Aspire dashboard, for one).
 
 ## 2. `traces.source: jaeger` — what the runner does
 
@@ -67,18 +60,17 @@ invocation:
 ```
 
 - **API.** api_v3's HTTP gateway, `GET <location>/api/v3/traces/<trace id>`
-  (`scripts/_jaeger.ts`). It answers OTLP/JSON under `result` —
-  `{"result": {"resourceSpans": [...]}}`, confirmed live on Jaeger v2.12 —
-  which is what `normalize_trace.ts` reads; GetTrace streams, so several
-  newline-delimited `{"result": …}` chunks are all kept. api_v3's own
-  not-found envelope (`httpCode` 404, or gRPC NOT_FOUND under `grpcCode`)
-  is "not there yet"; any other 404 (a host without api_v3, another
-  service at `location`) and any other error is a query failure. The v1
-  `/api/traces` path is not read: Jaeger calls it internal and it is not
-  OTLP.
+  (`scripts/_jaeger.ts`). It answers OTLP/JSON under `result` — `{"result":
+  {"resourceSpans": [...]}}` (seen on Jaeger v2.12) — which is what
+  `normalize_trace.ts` reads; GetTrace streams, so several newline-delimited
+  `{"result": …}` chunks are all kept. api_v3's own not-found envelope
+  (`httpCode` 404, or gRPC NOT_FOUND under `grpcCode`) is "not there yet"; any
+  other 404 (a host without api_v3, another service at `location`) and any
+  other error is a query failure. The v1 `/api/traces` path is not read:
+  Jaeger calls it internal and it is not OTLP.
 - **Selection.** None. The runner asks for the one trace whose id the
   response declared (adapter hard rule 1): no service filter, no time
-  window, nothing to pick between. A tag join (`select_tag`) was not built.
+  window, nothing to pick between.
 - **Pre-flight.** `location` must be an http(s) URL (exit 3). The health
   check's trace is fetched until it appears, up to `max_wait_s`; an
   unreachable query service, no api_v3 or an error answer is exit 3 naming
@@ -105,40 +97,27 @@ invocation:
   without a whole quiet window: that one, or one never seen to change under
   a `max_wait_s` not above `quiescence_ms`.
   A span that lands after a quiet window is missed, whatever the window.
-- **Live check.** The same trace ids (18 live, 36 fake-model) normalized
-  from Jaeger and from the collector's file gave identical trajectories
-  (tool calls, arguments, results, usage, durations). Jaeger may add a
-  `@jaeger@warnings` attribute (seen on a hand-made zero-length span),
-  which nothing reads.
+- **Extra attributes.** Jaeger may add a `@jaeger@warnings` attribute, which
+  nothing reads.
 
-## 3. Correlation — the three options, and the one that needs no patch
+## 3. Correlation
 
-The runner joins a response to a trace only through a declared field
-(`traceparent-echo` or `response-field:<name>`). ASP.NET Core does **not**
-echo `traceparent` by default, and RefApp's `refapp.turn.id` tag is
-minted server-side, so the field test had to declare `correlation: none`.
+The runner joins a response to a trace only through a declared field, never by
+a time window (adapter hard rule 1).
 
-| Option | App change | Runner change | Notes |
-|---|---|---|---|
-| `traceparent-echo` | ~5-line middleware copying `Activity.Current.Id` to a response header | none | already supported; the patch `discover` §5 offers |
-| `response-field:<name>` | return the trace id in the body | none | already supported |
-| **`request-header:traceparent`** (proposed) | **none** | mint a W3C `traceparent` per call (`00-<32 hex>-<16 hex>-01`), send it, correlate on the trace id the runner chose | ASP.NET Core adopts an inbound `traceparent` as the request's trace id (W3C is the default `ActivityIdFormat` since .NET 5), so every server span joins on it. Still explicit, still per-call, never a time-window guess — hard rule 1 holds. |
+| Option | App change | Runner change |
+|---|---|---|
+| `traceparent-echo` | ~5-line middleware copying `Activity.Current.Id` to a response header; ASP.NET Core does **not** echo `traceparent` by default. `discover` offers the patch | none: supported |
+| `response-field:<name>` | return the trace id in the body | none: supported |
+| `request-header:traceparent` (**proposed, not built**: the runner does not know the value) | none | mint a W3C `traceparent` per call, send it, and correlate on the trace id the runner chose. ASP.NET Core adopts an inbound `traceparent` as the request's trace id, so every server span joins on it. Still explicit and per call |
 
-The third row is the one that unlocks trajectory scoring for every ASP.NET
-Core app without touching its code, and it would work against `otlp-file`
-as well as against `jaeger` — once implemented; today the
-runner does not know the value. It is a runner change: ~40 lines
-(`read_trace_id` learns the new value; the HTTP client sets the header;
-`request.json` records it), a contract amendment to hard rule 1 naming it as
-explicit correlation, and a test with a stub app that copies the inbound
-trace id onto a span. Half a day. Sources: W3C Trace Context (header format);
-learn.microsoft.com, "Default ActivityIdFormat is W3C" (.NET 5 breaking
-change) and "Distributed tracing concepts" (inbound header adoption).
+The third row would give an ASP.NET Core app trajectory scoring without
+touching its code, from `otlp-file` as well as `jaeger`. It needs an amendment
+to hard rule 1 naming it as explicit correlation.
 
-## 4. What this does not change
+## 4. Without traces
 
-Trace-less scoring stays honest as it is: routing and answer checks score, a
-forbidden record id in the answer fails `authz`, the trace-dependent layers report `unscorable` with the `blocked_by` reason
-copied from the capability matrix, and
-`score_cost.ts` reports a trace-less run as `status: "unpriced"` with the reason. None of the above makes a
-number mean something different; it only makes more runs have the number.
+Routing and answer checks still score, a forbidden record id in the answer
+fails `authz`, the trace-dependent layers report `unscorable` with the
+`blocked_by` reason copied from the capability matrix, and `score_cost.ts`
+reports the run as `status: "unpriced"` with the reason.
