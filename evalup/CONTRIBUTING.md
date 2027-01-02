@@ -260,14 +260,15 @@ Run them anyway: CI checks only what a PR has pushed.
   path, id or key read from one is checked before it is written to, and
   `candidates/<id>/before.json` counts only when `candidate` noted, in the
   user's own configuration, that it wrote it.
-- **`findings.md` and a run's `report.md` are created through
-  `evalup write-artifact`, never Write** (#106). In a Claude Code subagent
+- **In a subagent, `findings.md` and a run's `report.md` are created through
+  `evalup write-artifact`, never Write** (#106); the main session may Write them. In a Claude Code subagent
   the harness refuses Write on those two names ("Subagents should return
   findings as text"); a probe on 2026-11-22 found a draft
   (`drafts/findings.txt`), other `.md` files and an Edit to an existing one
-  allowed. So discover and run Write a draft and hand it to the script,
-  whose `--help` is the one place the steps and the fallback (the full text
-  in the final message) are written; later changes are Edits. It writes
+  allowed. So there discover and run Write a draft and hand it to the script.
+  discover spells the whole command and the fallback (the full text in the final
+  message), because a `--help` call cost a first session 771 tokens and a turn;
+  later changes are Edits. It writes
   `findings.md`, `reports/**/*.md` and optimize's
   `candidates/<id>/{reflection,outcome}.md` inside a real state location only, and
   `--move` deletes only a regular file under `<state>/drafts/`, so a
@@ -311,7 +312,7 @@ Run them anyway: CI checks only what a PR has pushed.
 - **JSON in is strict** (`_common.loadsStrict`): `NaN`/`Infinity`, recursion
   blow-ups and the int-digit limit are all exit 2. Only the review viewer loads
   leniently, because its job is to show whatever a run holds.
-- **The first session's plugin text has a budget: 25,000 tokens**, counted
+- **The first session's plugin text has a budget: 12,500 tokens**, counted
   as words × 1.33 by `tests-ts/context_budget.test.ts` over the four SKILL.md
   files on the start → discover → generate → run path and the references
   they read unconditionally. A new pointer from that path to a plugin file

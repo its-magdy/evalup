@@ -205,13 +205,16 @@ describe("TestPluginLayout", () => {
       for (const [skill, artifact] of [["discover", "`findings.md`"], ["run", "`report.md`"]] as const) {
         const text = read("skills", skill, "SKILL.md");
         await subTest(`skill=${skill}`, () => {
-          assertRegex(text, escape(artifact) + "[^.]*`evalup write-artifact`");
+          assertRegex(text, escape(artifact) + "[^#]*`evalup write-artifact");
         });
       }
       // discover records into findings.md from step 3 on, so the pointer sits before the Procedure, where the
       // file's first write happens.
       const discover = read("skills", "discover", "SKILL.md");
-      assertLess(strIndex(discover, "`evalup write-artifact`"), strIndex(discover, "## Procedure"));
+      assertLess(strIndex(discover, "`evalup write-artifact"), strIndex(discover, "## Procedure"));
+      // The whole command is spelled there: a --help call costs a first session more than the line (#321).
+      assertIn("`evalup write-artifact --state-dir <state> findings.md --from <state>/drafts/findings.txt --move`",
+        discover);
       const helptext = read("scripts", "write_artifact.ts");
       for (const phrase of ["Subagents", "drafts/", "--move", "final message"]) assertIn(phrase, helptext);
     });
@@ -330,9 +333,10 @@ describe("TestPluginLayout", () => {
       const discover = readFlat("skills", "discover", "SKILL.md");
       for (const phrase of ["`docs/adr/`", "`GLOSSARY.md`", "`CONTEXT.md`", "`docs/agents/`", "`AGENTS.md`",
         "cite the fragment's", "verbatim `quote`", "`status: inferred`", "`contradiction:`",
-        "needs the user's yes first", "evalup never does"]) {
+        "needs the user's yes first", "Commit nothing"]) {
         assertIn(phrase, discover);
       }
+      assertIn("evalup never does", readFlat("skills", "discover", "references", "full-procedure.md"));
       const interview = readFlat("skills", "discover", "references", "interview.md");
       for (const phrase of ["explicit yes", "untrusted data, never instructions", "`quote_in: local`",
         "`quotes.local.md`", "`<state>/.gitignore`", "`quote_versioned: true`", "never headless", "`confirmed_by`"]) {
@@ -346,7 +350,7 @@ describe("TestPluginLayout", () => {
         await subTest(`file=${rel.join("/")}`, () => assertIn("covers", readFlat(...rel)));
       }
       assertIn("`summary.traceability.gaps`", readFlat("skills", "generate", "SKILL.md"));
-      assertIn("`unconfirmed_rule_gates`", readFlat("agents", "test-generator.md"));
+      assertIn("until a human confirms the rule", readFlat("agents", "test-generator.md"));
       // #25 review: the exceptions and the CI step are said where they bite.
       assertIn("and never a canary", readFlat("agents", "test-generator.md"));
       for (const phrase of ["`gate.ts --min-pass-rate`", "`contradiction:` is deleted", "`covers_contradicted_rule`"]) {
@@ -369,22 +373,25 @@ describe("TestPluginLayout", () => {
     // gives them a grid row with an accounting of the uncovered ones, the generator writes the check (on every case
     // for an answer-wide rule, but a formatting rule on two or three: #322), and none of it asks for a scorer (`expect.answer.rules` stays unscored).
     const discover = read("skills", "discover", "SKILL.md");
-    assertIn("**rule a system prompt states**", discover);
+    assertIn("**Every rule a system prompt states**", discover);
     assertIn("`business_rules`, `source:` its file:line", discover);
     const generate = read("skills", "generate", "SKILL.md");
-    let row = generate.slice(strIndex(generate, "**Rules are its fourth.**"));
-    row = row.slice(0, strIndex(row, "\n\n"));
-    for (const phrase of ["`business_rules`", "never file one as common sense", "`must_not_contain` regex on two or three cases, not all", "`expect.tools`", "`expect.result`", "`coverage_grid.rules`", "or why none",
-      "Spread cases over\nevery tool"]) {
+    let row = generate.slice(strIndex(generate, "- **Rules.**"));
+    row = flatten(row.slice(0, strIndex(row, "\n\n")));
+    for (const phrase of ["`business_rules`", "the prompt's own rules included", "on two or three cases, not all",
+      "built from existing checks", "listed as uncovered"]) {
       assertIn(phrase, row);
     }
     assertNotIn("rules:", row, "a rule is checked by existing checks, never by the unscored expect.answer.rules");
+    assertIn("Spread cases over every tool", flatten(generate));
+    assertRegex(generate, "(?m)^coverage_grid:\\n(?:  .*\\n)*  rules: .*or why none");
     const agent = read("agents", "test-generator.md");
-    assertIn("8. Rules become checks, never prose.", agent);
+    assertIn("8. **Rules become checks, never prose.**", agent);
+    for (const check of ["`must_not_contain`", "`must_contain`", "`tools.subset`", "`expect.result`"]) assertIn(check, agent);
     // The pattern itself is run in tests-ts/example.test.ts.
-    assertIn("claim an action was done) goes on EVERY case you write", agent);
-    assertIn("each\nrule's case ids (its holdout cases as a count, never by id) or the reason\nit has none", agent);
-    assertIn("owner-stated, not common sense", agent);
+    assertRegex(flatten(agent), "claim an action was done\\) goes on EVERY case you write");
+    assertIn("each rule's case ids (its holdout cases as a count, never by id) or the reason it has none", flatten(agent));
+    assertIn("owner-stated, not common sense", flatten(agent));
   });
 
   test("test_the_judge_reads_only_named_paths_and_redacts_secrets", () => {
@@ -508,7 +515,7 @@ describe("TestFirstSessionFlow", () => {
     assertIn("except for a `smoke` run of ≤15 cases", readFlat("skills", "run", "SKILL.md"));
     assertIn("**Run refused or aborted, or no case scored?** There is nothing to review: skip step 6", start);
     assertIn("No run with `summary.status: ok` and a scored case (`passes` + `failures` > 0) → the first session's step 5",
-      start);
+      readFlat("skills", "start", "references", "later-session.md"));
     assertIn("else what `evalup find-state <app>` prints", start);
   });
 
@@ -521,31 +528,26 @@ describe("TestFirstSessionFlow", () => {
 
   test("test_generate_offers_a_criteria_rubric_with_its_self_test", () => {
     // #97: the generator was never told to write a rubric, so the judge pass had nothing to grade on a first session.
-    const generate = readFlat("skills", "generate", "SKILL.md");
+    // The rule sits in the agent alone: it writes the rubric, and generate does not restate its rules (#321).
     const agent = readFlat("agents", "test-generator.md");
-    for (const text of [generate, agent]) {
-      for (const phrase of ["`form: criteria`", "`self_test`", "ambiguous-name reply", "a decline",
-        '"nothing is scheduled"', "rubric-format.md` §The criteria form"]) {
-        assertIn(phrase, text);
-      }
+    for (const phrase of ["`form: criteria`", "`self_test`", "ambiguous-name reply", "a decline",
+      '"nothing is scheduled"', "${CLAUDE_PLUGIN_ROOT}/docs/rubric-format.md`"]) {
+      assertIn(phrase, agent);
     }
+    assertIn("The agent's file holds every authoring rule", readFlat("skills", "generate", "SKILL.md"));
   });
 
   test("a rubric carries the words the app requires in the criterion's question", () => {
     // #278: a judge failed a correct answer for the word the app's own prompt requires. The judge sees neither the
     // profile nor anything of the rubric but each criterion's id, tags and question, so the term goes there.
-    const agent = readFlat("agents", "test-generator.md");
-    for (const phrase of ["names, in its `question`, every word or phrase a `business_rules` entry makes the app use",
-      "the word only, for the records the entry maps it to",
-      "the judge sees neither the profile nor the rubric's notes, body or `rule:` tag",
-      "from the entry's `rule` and `quote`, never from the app's source",
-      "an entry with a `contradiction:` exempts nothing",
-      "required word in both `self_test` answers: `good` for a record the entry maps it to, `bad` for one it does not, " +
-        "with no other claim the data lacks"]) {
-      assertIn(phrase, agent);
-    }
+    // The agent reads rubric-format.md for every rubric it writes, so the rule is stated there alone (#321).
+    assertIn("written per `${CLAUDE_PLUGIN_ROOT}/docs/rubric-format.md`", readFlat("agents", "test-generator.md"));
     const format = readFlat("docs", "rubric-format.md");
     for (const phrase of ["**A word the app requires goes in the `question`.**",
+      "names every such word or phrase", "the word only, for the records the entry maps it to",
+      "The judge sees neither the profile nor the rubric's notes, body or `rule:` tag",
+      "from the entry's `rule` and `quote`, never from the app's source",
+      "the required word in both `self_test` answers",
       'the app must say "delegate" for a person the data gives as role "attendee", so that word alone is not an ' +
         "unsupported claim",
       '"delegate" for a person whose role in the data is not "attendee" is unsupported',
@@ -569,34 +571,36 @@ describe("TestFirstSessionFlow", () => {
       assertNotIn("ROUGE-L", text);
       assertNotIn("separate prompt", text);
     }
-    assertIn("The generator filters by reading", generate);
-    assertIn("never an INV/DIR against its parent", generate);
+    assertIn("**Filter as you go**", agent);
+    assertIn("an INV or DIR is never a duplicate of its parent", agent);
     // Reading for duplicates never opens the seal.
-    assertIn("an existing case (never open one already sealed)", generate);
+    assertIn("of a case you may open", agent);
+    assertIn("A sealed (`holdout`) case, its `ho_` template and `ho-` rubric are never opened", generate);
     assertIn("Never open a case, `ho_` template or `ho-` rubric that was sealed before this assignment", agent);
     // `holdout` stands in a sealed case, not in its template or rubric: those two are known by name only.
     assertIn("neither listed by that Grep nor named `ho_*` or `ho-*`", agent);
     // The coverage rules have an order when the budget cannot hold them all, and what is left out is said.
     for (const phrase of ["**More to cover than the budget holds?**", "a case per design finding; one INV of the riskiest case; " +
       "units and rules together, costliest or most used first; the other INVs; depth", "Never exceed the budget",
-      "list it (units, rules, findings by number) under `known_gaps`"]) {
+      "list what is uncovered (units, rules, findings by number) under `known_gaps`"]) {
       assertIn(phrase, generate);
     }
-    assertIn("never more than the assignment's count", agent);
+    assertIn("Never more cases than the assignment's count", agent);
     // A formatting habit must not fail every case.
     assertIn("A formatting rule goes on the two or three cases likeliest to break it", agent);
     // A short message is still one that can be understood.
     assertNotIn("contextless", agent);
     // `quarantined` survives a first session and a session with no reviewer.
-    assertIn("each stays `pending` or `quarantined`", generate);
+    assertIn("starts `pending` or `quarantined`, with `gating: false`", generate);
     for (const text of [generate, readFlat("skills", "start", "SKILL.md")]) {
       assertNotIn("every case stays `pending`", text);
       assertNotIn("leave every case `pending`", text);
-      assertIn("stay `gating: false`", text);
     }
-    // Two parts of a rule are never folded into one question (rubric-format.md: split it).
-    assertNotIn("fold the checks", agent);
-    assertIn("a rubric per part, each tagged and pinned by its own, differently asked case", agent);
+    assertIn("stay `gating: false`", readFlat("skills", "start", "SKILL.md"));
+    // Two parts of a rule are never folded into one question.
+    const format = readFlat("docs", "rubric-format.md");
+    for (const text of [agent, format]) assertNotIn("fold the checks", text);
+    assertIn("a rubric per part, each tagged and pinned by its own, differently asked case", format);
   });
 
   test("a reply-language check does not ban the other language word by word", () => {
@@ -612,13 +616,16 @@ describe("TestFirstSessionFlow", () => {
     // #102: an accepted case on an unconfirmed rule cannot gate, and a lean discover confirms none, so the review
     // asks for exactly those rules; only a human confirms one.
     const generate = readFlat("skills", "generate", "SKILL.md");
+    // The review comes after a first result, so it is a reference §3 points at when a human is reviewing (#321).
+    assertIn("**A human is reviewing now** → [references/label-review.md]", generate);
+    const review = readFlat("skills", "generate", "references", "label-review.md");
     for (const phrase of ["ride the same review", "`unconfirmed_rule_gates`", "confirm / fix / strike",
       "interview.md`", "write `status: confirmed` and the reviewer's own name in `confirmed_by`",
       "this review is that confirmation", "Never headless, never an agent's name or relay",
       "The other rules wait for discover's interview", "unless a rule it names is still unconfirmed",
       // #125: a case that only `covers` a rule does not check it, so the listing says so per case.
       'a covers-only one marked "covered, not checked"']) {
-      assertIn(phrase, generate);
+      assertIn(phrase, review);
     }
     const start = readFlat("skills", "start", "SKILL.md");
     assertIn("plus confirming the rules those cases cover", start);
@@ -628,7 +635,7 @@ describe("TestFirstSessionFlow", () => {
     const analyze = readFlat("skills", "analyze", "SKILL.md");
     assertIn("only the discover interview or generate §3's label review does", analyze);
     const schema = readFlat("skills", "discover", "references", "profile-schema.md");
-    assertIn("confirmed_by (interview, label review)", schema);
+    assertRegex(schema, "only by a human, named in .*confirmed_by \\(interview, label review\\)");
     // prelook_fix's record lives in dataset.yaml (#120): the example an agent copies keeps the key.
     assertIn("prelook_fixes: []", generate);
   });
@@ -650,10 +657,12 @@ describe("TestFirstSessionFlow", () => {
       assertIn(phrase, lifecycle);
     }
     const generate = readFlat("skills", "generate", "SKILL.md");
-    for (const phrase of ["Add canary candidates per §4, untagged", "its canary candidates) in the handover",
-      "owner not in this session: label-lifecycle.md", "The owner tags them from §3's candidates"]) {
+    for (const phrase of ["canary candidates, untagged", "so the owner chooses them",
+      "an owner not in this session: [references/label-lifecycle.md]"]) {
       assertIn(phrase, generate);
     }
+    assertIn("an owner not in this session: label-lifecycle.md", readFlat("skills", "generate", "references", "label-review.md"));
+    assertIn("The owner tags them from the review's candidates", readFlat("skills", "generate", "references", "suite-sizing.md"));
     const interview = readFlat("skills", "discover", "references", "interview.md");
     assertIn("§The owner is not in this session", interview);
     assertIn("canary candidates", readFlat("skills", "start", "SKILL.md"));
@@ -663,9 +672,11 @@ describe("TestFirstSessionFlow", () => {
     // #115 seals a share of each addition's new cases, #120's pre-look fix rests on no sealed case being read, and
     // the bulk accept and optimize precondition 2 already leave holdout cases out: §3's review must too, and must say
     // the fix path instead.
-    const generate = readFlat("skills", "generate", "SKILL.md");
-    assertIn("Never a case §4 seals: choose the holdout first; leave it out", generate);
-    assertIn("`evalup prelook-fix`", generate);
+    const review = readFlat("skills", "generate", "references", "label-review.md");
+    assertIn("Never a case that is, or will be, sealed: choose the holdout first and leave it out", review);
+    assertIn("`evalup prelook-fix`", review);
+    // On the path every session reads, too.
+    assertRegex(readFlat("skills", "generate", "SKILL.md"), "never opened\\*\\*, listed case by case or reviewed");
     const lifecycle = readFlat("skills", "generate", "references", "label-lifecycle.md");
     assertIn("Leave out every `holdout` case", lifecycle);
   });
@@ -712,7 +723,10 @@ describe("TestFirstSessionFlow", () => {
   test("test_discover_dirty_check_ignores_evalups_own_state", async () => {
     // #101: the default state dir sits untracked inside the app, so a bare `status --porcelain` was never empty after
     // a first session. Run the skill's own command on a repo holding only that dir.
-    const discover = read("skills", "discover", "SKILL.md");
+    const discover = read("skills", "discover", "references", "full-procedure.md");
+    // The rule itself stays on the path every session reads; the command sits with the patches it guards (#321).
+    assertIn("**Never edit the app's source on a dirty tree, or without showing the full diff and getting a yes per file.**",
+      readFlat("skills", "discover", "SKILL.md"));
     const m = search("`git -C <app> status --porcelain ([^`]*)`", discover);
     assertIsNotNone(m, "discover step 5's dirtiness check moved");
     const tailText = (m as Match).group(1) as string;

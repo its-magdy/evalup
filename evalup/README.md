@@ -730,9 +730,9 @@ pull request and every push to `main`.
 | `examples/quickstart/README.md` | The worked example: what `discover`, `generate` and `run` write, and what a trace-less app can score |
 | `docs/workflow.md` | Day 1 → steady state → production, and who does what |
 | `docs/concepts.md` | Eval layers, staged rigor, ground truth, the judge |
-| `skills/discover/references/adapter-contract.md` | The language-agnostic adapter spec (its `oracle:` block and result extraction are `oracle.md` beside it); `skills/discover/references/adapters/dotnet.md` is the first reference adapter (.NET) |
+| `skills/discover/references/adapter-contract.md` | The language-agnostic adapter spec (a trace store is `adapter-traces.md`, the `oracle:` block and result extraction `oracle.md`, beside it); `skills/discover/references/adapters/dotnet.md` is the first reference adapter (.NET) |
 | `docs/runner-contract.md` | The plan and run-directory format `run_cases.ts` reads and writes |
-| `docs/rubric-format.md` | The decomposed-binary judge rubric and calibration |
+| `docs/rubric-format.md` | The judge rubric's criteria form, which the run-time judge grades; `docs/rubric-calibration.md` beside it has the DAG form and calibration |
 | `docs/traces-jaeger.md` | `traces.source: jaeger`, feeding `otlp-file` from a Tempo (or older Jaeger) setup, and the design note for header-based correlation |
 | `docs/multi-turn.md` | Multi-turn conversations (Phase 1 built): the scripted-turn driver, how app sessions are kept, and why a conversation counts as one case |
 | `skills/analyze/references/annotation-ux.md` | The open → axial error-analysis workflow |
