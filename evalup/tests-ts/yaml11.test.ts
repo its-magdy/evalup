@@ -1,5 +1,6 @@
 // scripts/_yaml11.ts against CPython 3.11 + PyYAML through convert_suite.strict_loader
-// (tests-ts/golden-gen/gen_yaml11.py → tests-ts/golden/yaml11.json). Zero differences, where a difference is:
+// (tests-ts/golden/yaml11.json, a frozen record: its generator imported convert_suite.py,
+// `git show cd11fdae:evalup/tests-ts/golden-gen/gen_yaml11.py`). Zero differences, where a difference is:
 //   - a value: type-tagged, so 1 vs 1.0 vs "1" vs true are all different; key order included;
 //   - a load that one side refuses and the other accepts, or a yaml.YAMLError (exit 2) against another exception
 //     (a traceback in convert_suite);

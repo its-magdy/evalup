@@ -1,5 +1,6 @@
-// scripts/_common.ts, _rubric.ts and _history.ts against CPython 3.11: the committed goldens from
-// tests-ts/golden-gen/gen_common.py (zero differences), NFC over every code point, then the functions whose effect
+// scripts/_common.ts, _rubric.ts and _history.ts against CPython 3.11: the committed goldens
+// (zero differences; frozen records, their generator imported the Python:
+// `git show cd11fdae:evalup/tests-ts/golden-gen/gen_common.py`), NFC over every code point, then the functions whose effect
 // is on the process (exit, stdout, files, argv), compared with Python run in a subprocess where they can be.
 import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
@@ -138,7 +139,7 @@ describe("nfc", () => {
 
 // ---------------------------------------------------------------------------------------------------------------
 // The process: exit codes, stdout bytes, stderr. Each case runs common_driver.ts (started through scriptArgv, the
-// §6 argv) and common_driver.py in the same scratch directory and compares the two.
+// §6 argv) in a scratch directory and compares it with what CPython did, as recorded below.
 
 const PYTHON = process.env["EVALUP_TEST_PYTHON"] ?? "python3";
 const DRIVER = join(import.meta.dir, "golden-gen", "common_driver");
@@ -154,8 +155,9 @@ function run(argv: string[], cwd: string): Ran {
   return { code: p.exitCode ?? -1, stdout: p.stdout.toString(), stderr: p.stderr.toString() };
 }
 
-/** CPython 3.11's answers, recorded from tests-ts/golden-gen/common_driver.py on scripts/_common.py before the
- * cutover deleted it (golden/common_process.json): exit status, stdout, and stderr unless the status is 1. */
+/** CPython 3.11's answers, recorded from common_driver.ts's Python twin on scripts/_common.py before the cutover
+ * deleted it (`git show cd11fdae:evalup/tests-ts/golden-gen/common_driver.py`;
+ * golden/common_process.json): exit status, stdout, and stderr unless the status is 1. */
 interface Recorded {
   code: number;
   stdout?: string;

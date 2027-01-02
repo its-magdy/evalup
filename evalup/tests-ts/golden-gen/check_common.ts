@@ -1,4 +1,5 @@
-// The check of gen_common.py's records against scripts/_common.ts, _rubric.ts and _history.ts. Each record names a
+// The check of gen_common.py's records (`git show cd11fdae:evalup/tests-ts/golden-gen/gen_common.py`) against
+// scripts/_common.ts, _rubric.ts and _history.ts. Each record names a
 // Python function and its arguments in the tagged encoding (see gen_common.py); the adapter below calls the
 // TypeScript twin the way a ported caller would, re-wraps the arrays that stand for a Python tuple (only where the
 // port documents it), and the result is encoded the same way and compared as text.

@@ -1,5 +1,6 @@
 // scripts/_argparse.ts against CPython 3.11.11's argparse running every CLI's real parser
-// (tests-ts/golden-gen/gen_argparse.py → tests-ts/golden/argparse.json). Each parser is rebuilt here through
+// (tests-ts/golden/argparse.json, a frozen record: its generator imported the Python CLIs,
+// `git show cd11fdae:evalup/tests-ts/golden-gen/gen_argparse.py`). Each parser is rebuilt here through
 // _argparse's API from the description the generator took off the live Python object, then every argv in the
 // matrix must give Python's exit code, Python's `<prog>: error: <message>` line byte for byte, Python's --version
 // stdout, and Python's namespace. Only --help output is not compared (docs/ts-port-handoff.md §4).

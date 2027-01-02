@@ -1,4 +1,4 @@
-// The tagged encoding tests-ts/golden-gen/gen_yaml11.py writes, made from a _yaml11 value, and the comparison of
+// The tagged encoding of golden/yaml11.json, made from a _yaml11 value, and the comparison of
 // one golden case with what _yaml11 does. Shared by tests-ts/yaml11.test.ts and ad-hoc debugging.
 import { PyDict, PyTuple } from "../../scripts/_pyjson.ts";
 import { floatRepr, PyFloat } from "../../scripts/_pynum.ts";

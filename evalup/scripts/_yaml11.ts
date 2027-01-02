@@ -3,7 +3,7 @@
 // `yaml`, and only for its parser: every scalar is resolved and constructed here, by a port of PyYAML 6.0's
 // resolver.py and SafeConstructor, so `yes` is true, `010` is 8, `1e3` is a string and `2026-12-07` a date, as in
 // Python (docs/ts-port-handoff.md §3). tests-ts/yaml11.test.ts holds it to goldens made by CPython 3.11 + PyYAML
-// (tests-ts/golden-gen/gen_yaml11.py) with zero differences.
+// (`git show cd11fdae:evalup/tests-ts/golden-gen/gen_yaml11.py`) with zero differences.
 //
 // loadYaml(text) is `yaml.load(text, Loader=strict_loader(yaml))`. It returns a YamlValue or throws:
 //   - YamlError: Python raised a yaml.YAMLError, which convert_suite turns into its exit-2 message. `message` is

@@ -1,5 +1,6 @@
 // One call of a scripts/_common.ts function in a process of its own, for the tests whose subject is the process:
-// exit code, stdout bytes, stderr. Its twin common_driver.py makes the same call in Python. Usage:
+// exit code, stdout bytes, stderr. Its Python twin made golden/common_process.json
+// (`git show cd11fdae:evalup/tests-ts/golden-gen/common_driver.py`). Usage:
 //   bun common_driver.ts <function> '<JSON array of arguments>'
 // The arguments are read with _pyjson, so "\ud800" in the JSON text is a lone surrogate on both sides.
 import { ArgumentParser } from "../../scripts/_argparse.ts";

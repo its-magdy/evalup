@@ -1,7 +1,7 @@
 // The subset of Python's argparse the 31 CLIs use, with CPython 3.11's parsing semantics and error lines: a port
 // of argparse.ArgumentParser.parse_known_args and what it calls (3.11.11, the oracle's interpreter). The exit code
 // (2) and the `<prog>: error: <message>` line are Python's byte for byte; tests-ts/argparse.test.ts holds them to
-// goldens made by running every CLI's real parser (tests-ts/golden-gen/gen_argparse.py).
+// goldens made by running every CLI's real parser (`git show cd11fdae:evalup/tests-ts/golden-gen/gen_argparse.py`).
 //
 // Allowed to differ (docs/ts-port-handoff.md §4): the `--help` text and the `usage:` block, which here are short
 // and plain; and abbreviations: `--out` for `--output` is "unrecognized arguments", not the option. A single-dash
